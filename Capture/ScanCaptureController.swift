@@ -1,0 +1,586 @@
+import ARKit
+import Foundation
+import Observation
+import RoomPlan
+
+/// 단일 방 스캔 한 번의 수명 주기.
+///
+/// 핫패스: ARSession.currentFrame (100ms 틱, 메인) → 채택 판정(간격·추적·자세 변화·대기 작업 상한)
+///        → FrameProcessor.process (@concurrent) → PointAccumulator (actor) → 메인에 카운트 반영
+/// ARSession의 delegate는 RoomPlan이 쓸 수 있으므로 앱은 설정하지 않고 폴링만 한다.
+@Observable
+final class ScanCaptureController {
+    enum Phase: Equatable {
+        case idle
+        case running
+        case interrupted(String)
+        case finishing(String)
+        case finished(UUID)
+        case failed(String)
+    }
+
+    struct LiveStats: Equatable {
+        var points = 0
+        var elapsed: TimeInterval = 0
+        var tracking: TrackingSignal = .initializing
+        var pendingJobs = 0
+        var diagnostics = CaptureDiagnostics()
+    }
+
+    // MARK: 관찰되는 상태 (UI)
+    private(set) var phase: Phase = .idle
+    private(set) var guidance: GuidanceKind = .start
+    /// 경고 안내가 새로 표시될 때마다 증가 (햅틱 트리거)
+    private(set) var warningCount = 0
+    private(set) var stats = LiveStats()
+    var extraSweepPrompt: ExtraSweepAdvice?
+
+    // MARK: 세션
+    @ObservationIgnored let arSession = ARSession()
+    @ObservationIgnored let captureView: RoomCaptureView
+    @ObservationIgnored private let presentationDelegate = SuppressPresentationDelegate()
+    @ObservationIgnored private var sessionProxy: RoomSessionDelegateProxy?
+    @ObservationIgnored private let store: ScanStore
+
+    // MARK: 수집 상태 (관찰 안 함: 10Hz로 바뀌므로 stats로 2Hz만 내보낸다)
+    @ObservationIgnored private let accumulator = PointAccumulator()
+    @ObservationIgnored private var diag = CaptureDiagnostics()
+    @ObservationIgnored private var engine = GuidanceEngine()
+    @ObservationIgnored private var samplingTask: Task<Void, Never>?
+    @ObservationIgnored private var startedAt: TimeInterval = 0
+    @ObservationIgnored private var lastObservedTimestamp: TimeInterval = -1
+    @ObservationIgnored private var lastAdoptionAttempt: TimeInterval = 0
+    @ObservationIgnored private var lastAdoptedTransform: simd_float4x4?
+    @ObservationIgnored private var currentTracking: TrackingSignal = .initializing
+    @ObservationIgnored private var lastCoaching: CoachingSignal = .none
+    @ObservationIgnored private var lastDepthRatio: Float?
+    @ObservationIgnored private var lastDepthRatioTime: TimeInterval = 0
+    @ObservationIgnored private var lastNearRatio: Float?
+    @ObservationIgnored private var lastObservedTransform: simd_float4x4?
+    @ObservationIgnored private var lastObservedTracking: TrackingSignal = .initializing
+    @ObservationIgnored private var angularSpeed: Float?
+    @ObservationIgnored private var angularSpeedRecorder = LatencyRecorder()
+    @ObservationIgnored private var windowRotationMax: Float?
+    @ObservationIgnored private var windowDepthValidMin: Float?
+    @ObservationIgnored private var windowDepthNearMax: Float?
+    @ObservationIgnored private var lastSignalLog: TimeInterval = 0
+    @ObservationIgnored private var consecutiveNoDepth = 0
+    @ObservationIgnored private var pendingJobs = 0
+    @ObservationIgnored private var pointTotal = 0
+    @ObservationIgnored private var pointCapReached = false
+    @ObservationIgnored private var lastStatsPublish: TimeInterval = 0
+    @ObservationIgnored private var lateDepthCheckDone = false
+    @ObservationIgnored private var extraSweepOffered = false
+    @ObservationIgnored private var latestLiveRoom: CapturedRoom?
+    @ObservationIgnored private var roomEnd: (data: CapturedRoomData, error: RoomEndError?)?
+    @ObservationIgnored private var endContinuation: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var processingLatency = LatencyRecorder()
+    @ObservationIgnored private var frameAgeLatency = LatencyRecorder()
+    @ObservationIgnored private var tickLatency = LatencyRecorder()
+
+    // MARK: 튜닝 값
+    static let tickInterval: Duration = .milliseconds(100)
+    static let adoptionInterval: TimeInterval = 0.3
+    static let maxPendingJobs = 2
+    static let minTranslation: Float = 0.03
+    static let minRotationDegrees: Float = 3
+    static let outputVoxel: Float = 0.02
+    static let statsPublishInterval: TimeInterval = 0.5
+
+    init(store: ScanStore) {
+        self.store = store
+        captureView = RoomCaptureView(frame: .zero, arSession: arSession)
+        captureView.delegate = presentationDelegate
+        let proxy = RoomSessionDelegateProxy { [weak self] event in self?.handle(event) }
+        sessionProxy = proxy
+        captureView.captureSession.delegate = proxy
+    }
+
+    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    // MARK: - 시작 / 취소
+
+    func start() {
+        guard phase == .idle else { return }
+        // 1) 앱이 구성한 하나의 ARWorldTrackingConfiguration에 sceneDepth를 켠다.
+        let config = ARWorldTrackingConfiguration()
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            config.frameSemantics.insert(.sceneDepth)
+            diag.appConfiguredSceneDepth = true
+        }
+        arSession.run(config)
+        // 2) 같은 ARSession을 가진 RoomPlan 세션을 실행한다(코칭 유지).
+        var roomConfig = RoomCaptureSession.Configuration()
+        roomConfig.isCoachingEnabled = true
+        captureView.captureSession.run(configuration: roomConfig)
+
+        startedAt = uptime
+        engine.begin(at: startedAt)
+        guidance = .start
+        diag.logGuidance(.start, at: 0)
+        phase = .running
+        startSampling()
+    }
+
+    func cancel() {
+        samplingTask?.cancel()
+        samplingTask = nil
+        if phase == .running {
+            captureView.captureSession.stop(pauseARSession: true)
+        }
+        arSession.pause()
+        if case .finishing = phase { return }
+        phase = .idle
+    }
+
+    private func startSampling() {
+        samplingTask?.cancel()
+        samplingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.tick()
+                try? await Task.sleep(for: Self.tickInterval)
+            }
+        }
+    }
+
+    // MARK: - 추가 훑기 / 완료
+
+    func requestFinish() {
+        switch phase {
+        case .running:
+            if !extraSweepOffered, let advice = engine.extraSweepAdvice(at: uptime) {
+                extraSweepOffered = true
+                diag.extraSweepOffered = advice
+                extraSweepPrompt = advice
+                return
+            }
+            Task { await finish() }
+        case .interrupted:
+            Task { await finish() }
+        default:
+            break
+        }
+    }
+
+    func continueExtraSweep() {
+        extraSweepPrompt = nil
+        diag.extraSweepAccepted = true
+        engine.beginExtraSweep(at: uptime)
+    }
+
+    func finishAnyway() {
+        extraSweepPrompt = nil
+        Task { await finish() }
+    }
+
+    // MARK: - 틱 (메인, 100ms)
+
+    private func tick() {
+        guard phase == .running else { return }
+        let clock = ContinuousClock()
+        let tickStart = clock.now
+        defer { tickLatency.record(Self.milliseconds(clock.now - tickStart)) }
+
+        let now = uptime
+        let elapsed = now - startedAt
+        if let frame = arSession.currentFrame, frame.timestamp != lastObservedTimestamp {
+            // 회전 속도: 연속 관측 프레임의 카메라 전방 벡터 각도 / 시간.
+            // 두 프레임 모두 추적 정상일 때만 잰다(초기화·재위치 추정 중 자세 튐 제외).
+            let transform = frame.camera.transform
+            let trackingNow = TrackingSignal(frame.camera.trackingState)
+            let dt = frame.timestamp - lastObservedTimestamp
+            if let last = lastObservedTransform, lastObservedTimestamp > 0, dt > 0, dt <= 0.5,
+               trackingNow == .normal, lastObservedTracking == .normal {
+                let speed = Self.rotationDegrees(from: last, to: transform) / Float(dt)
+                angularSpeed = speed
+                angularSpeedRecorder.record(Double(speed))
+                windowRotationMax = max(windowRotationMax ?? 0, speed)
+            } else {
+                angularSpeed = nil
+            }
+            lastObservedTransform = transform
+            lastObservedTracking = trackingNow
+            lastObservedTimestamp = frame.timestamp
+            diag.framesObserved += 1
+            let tracking = TrackingSignal(frame.camera.trackingState)
+            currentTracking = tracking
+            diag.logTracking(tracking, at: elapsed)
+            if let depthData = frame.sceneDepth {
+                diag.framesWithDepth += 1
+                consecutiveNoDepth = 0
+                // 채택 여부와 무관하게 매 관측 프레임에서 깊이 품질을 잰다(가만히 있어도 안내 가능).
+                if let q = FrameProcessor.measureQuality(depthData) {
+                    lastDepthRatio = q.validRatio
+                    lastNearRatio = q.tooNearRatio
+                    lastDepthRatioTime = now
+                    diag.lastDepthValidRatio = q.validRatio
+                    windowDepthValidMin = min(windowDepthValidMin ?? 1, q.validRatio)
+                    windowDepthNearMax = max(windowDepthNearMax ?? 0, q.tooNearRatio)
+                }
+            } else {
+                diag.framesWithoutDepth += 1
+                consecutiveNoDepth += 1
+            }
+            if diag.imageResolution == nil {
+                let r = frame.camera.imageResolution
+                diag.imageResolution = "\(Int(r.width))×\(Int(r.height))"
+            }
+            considerAdoption(frame, tracking: tracking, now: now)
+        }
+
+        // RoomPlan 시작 후에도 깊이가 전혀 없으면 한 번 더 구성을 확인한다.
+        if !lateDepthCheckDone, elapsed > 3, diag.framesObserved > 10, diag.framesWithDepth == 0 {
+            lateDepthCheckDone = true
+            inspectConfigurationAfterRoomPlanStart()
+        }
+
+        let ratio = now - lastDepthRatioTime < 1.5 ? lastDepthRatio : nil
+        let fresh = now - lastDepthRatioTime < 1.5
+        let input = GuidanceInput(time: now, tracking: currentTracking, coaching: lastCoaching,
+                                  depthValidRatio: ratio, depthMissing: consecutiveNoDepth >= 5,
+                                  depthTooNearRatio: fresh ? lastNearRatio : nil,
+                                  angularSpeed: angularSpeed)
+        if let kind = engine.update(input) {
+            guidance = kind
+            diag.logGuidance(kind, at: elapsed)
+            if kind.isWarning { warningCount += 1 }
+        }
+
+        if now - lastSignalLog >= 0.5 {
+            lastSignalLog = now
+            diag.logSignal(SignalSample(t: elapsed, tracking: currentTracking, coaching: lastCoaching,
+                                        rotationMax: windowRotationMax, depthValidMin: windowDepthValidMin,
+                                        depthNearMax: windowDepthNearMax, depthMissing: input.depthMissing,
+                                        guidance: guidance))
+            windowRotationMax = nil
+            windowDepthValidMin = nil
+            windowDepthNearMax = nil
+        }
+
+        if now - lastStatsPublish >= Self.statsPublishInterval {
+            lastStatsPublish = now
+            publishStats(elapsed: elapsed)
+        }
+    }
+
+    private func publishStats(elapsed: TimeInterval) {
+        var d = diag
+        d.processingMs = processingLatency.summary()
+        d.frameAgeMs = frameAgeLatency.summary()
+        d.mainTickMs = tickLatency.summary()
+        d.angularSpeedDegPerSec = angularSpeedRecorder.summary()
+        stats = LiveStats(points: pointTotal, elapsed: elapsed, tracking: currentTracking,
+                          pendingJobs: pendingJobs, diagnostics: d)
+    }
+
+    private func considerAdoption(_ frame: ARFrame, tracking: TrackingSignal, now: TimeInterval) {
+        guard now - lastAdoptionAttempt >= Self.adoptionInterval else { return }
+        lastAdoptionAttempt = now
+
+        guard tracking == .normal else { diag.reject(.tracking); return }
+        guard let input = CapturedFrameInput(frame: frame) else { diag.reject(.noDepth); return }
+        if let last = lastAdoptedTransform, !Self.movedEnough(from: last, to: input.cameraTransform) {
+            diag.reject(.stationary)
+            return
+        }
+        guard !pointCapReached else { diag.reject(.pointCap); return }
+        guard pendingJobs < Self.maxPendingJobs else { diag.reject(.backpressure); return }
+
+        pendingJobs += 1
+        diag.maxPendingJobs = max(diag.maxPendingJobs, pendingJobs)
+        diag.framesAdopted += 1
+        frameAgeLatency.record((now - frame.timestamp) * 1000)
+        lastAdoptedTransform = input.cameraTransform
+
+        let accumulator = self.accumulator
+        Task { [weak self] in
+            let output = await FrameProcessor.process(input)
+            var outcome: PointAccumulator.AddOutcome?
+            if case .ok = output.status {
+                outcome = await accumulator.add(output.points)
+            }
+            self?.completeJob(output, outcome: outcome)
+        }
+    }
+
+    private func completeJob(_ output: FrameProcessingOutput, outcome: PointAccumulator.AddOutcome?) {
+        pendingJobs -= 1
+        processingLatency.record(output.processingMs)
+        diag.depthResolution = output.depthSize
+        switch output.status {
+        case .ok:
+            diag.framesProcessed += 1
+        case .lowConfidence:
+            diag.reject(.lowConfidence)
+        case .unsupportedFormat(let detail):
+            diag.reject(.format)
+            if diag.depthResolution != nil { diag.depthResolution! += " (\(detail))" }
+        }
+        switch outcome {
+        case .accepted(let total)?:
+            pointTotal = total
+            diag.rawPointsAccepted += output.points.count
+        case .capReached(let total)?:
+            pointTotal = total
+            pointCapReached = true
+            diag.pointCapReached = true
+        case nil:
+            break
+        }
+    }
+
+    static func movedEnough(from a: simd_float4x4, to b: simd_float4x4) -> Bool {
+        if simd_distance(a.translation, b.translation) >= minTranslation { return true }
+        return rotationDegrees(from: a, to: b) >= minRotationDegrees
+    }
+
+    /// 두 카메라 자세의 전방(-z) 벡터 사이 각도(도)
+    static func rotationDegrees(from a: simd_float4x4, to b: simd_float4x4) -> Float {
+        let fa = simd_normalize(-SIMD3(a.columns.2.x, a.columns.2.y, a.columns.2.z))
+        let fb = simd_normalize(-SIMD3(b.columns.2.x, b.columns.2.y, b.columns.2.z))
+        return acos(min(1, max(-1, simd_dot(fa, fb)))) * 180 / .pi
+    }
+
+    static func milliseconds(_ d: Duration) -> Double {
+        Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+    }
+
+    // MARK: - RoomPlan 이벤트
+
+    private func handle(_ event: RoomSessionEvent) {
+        switch event {
+        case .started:
+            inspectConfigurationAfterRoomPlanStart()
+        case .instruction(let signal):
+            lastCoaching = signal
+            diag.roomPlanInstructions[signal.rawValue, default: 0] += 1
+        case .updated(let room):
+            latestLiveRoom = room
+            diag.roomPlanUpdates += 1
+        case .ended(let data, let error):
+            roomEnd = (data, error)
+            diag.roomPlanEndError = error.map { "\($0.code): \($0.message)" }
+            if let c = endContinuation {
+                endContinuation = nil
+                c.resume()
+            } else if phase == .running {
+                // 사용자가 완료를 누르지 않았는데 끝남 = 추적 중단·과열 등
+                samplingTask?.cancel()
+                samplingTask = nil
+                diag.interruptions += 1
+                publishStats(elapsed: uptime - startedAt)
+                phase = .interrupted(error?.message ?? "RoomPlan 세션이 예기치 않게 종료됐습니다.")
+            }
+        }
+    }
+
+    /// RoomPlan이 ARSession을 어떤 구성으로 돌리는지 기록하고, sceneDepth가 빠졌으면 깊이만 더한다.
+    private func inspectConfigurationAfterRoomPlanStart() {
+        diag.arSessionDelegateDescription = arSession.delegate.map { String(describing: type(of: $0)) } ?? "nil"
+        guard let config = arSession.configuration else {
+            diag.configurationAfterRoomPlanStart = "nil"
+            return
+        }
+        diag.configurationAfterRoomPlanStart = Self.describe(config)
+        guard let world = config as? ARWorldTrackingConfiguration else { return }
+        let hasDepth = world.frameSemantics.contains(.sceneDepth)
+        diag.sceneDepthInConfigAfterRoomPlanStart = hasDepth
+        if !hasDepth, ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
+           let copy = world.copy() as? ARWorldTrackingConfiguration {
+            copy.frameSemantics.insert(.sceneDepth)
+            arSession.run(copy) // 리셋 옵션 없이: 추적·앵커 유지
+            diag.depthAugmentationApplied = true
+            diag.configurationAfterRoomPlanStart = Self.describe(copy) + " (깊이 추가 재적용)"
+        }
+    }
+
+    static func describe(_ config: ARConfiguration) -> String {
+        var parts = [String(describing: type(of: config))]
+        parts.append("sceneDepth=\(config.frameSemantics.contains(.sceneDepth) ? "on" : "off")")
+        parts.append("smoothed=\(config.frameSemantics.contains(.smoothedSceneDepth) ? "on" : "off")")
+        if let world = config as? ARWorldTrackingConfiguration {
+            parts.append("reconstruction=\(world.sceneReconstruction.rawValue)")
+            parts.append("planes=\(world.planeDetection.rawValue)")
+        }
+        let v = config.videoFormat
+        parts.append("video=\(Int(v.imageResolution.width))×\(Int(v.imageResolution.height))@\(v.framesPerSecond)")
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - 완료 후처리 (메인을 막지 않음)
+
+    private func finish() async {
+        switch phase {
+        case .running, .interrupted: break
+        default: return
+        }
+        let clock = ContinuousClock()
+        let postStart = clock.now
+        phase = .finishing("프레임 수집을 마무리하는 중")
+        samplingTask?.cancel()
+        samplingTask = nil
+        diag.durationSeconds = uptime - startedAt
+
+        // 처리 중인 프레임을 최대 3초 기다린다.
+        var waited = 0
+        while pendingJobs > 0, waited < 60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            waited += 1
+        }
+
+        if roomEnd == nil {
+            phase = .finishing("RoomPlan 세션을 닫는 중")
+            captureView.captureSession.stop(pauseARSession: false)
+            await waitForRoomEnd(timeout: .seconds(15))
+        }
+        arSession.pause()
+
+        phase = .finishing("구조 정리 · 포인트 다운샘플링 중")
+        let accStats = await accumulator.stats()
+        diag.compactions = accStats.compactions
+        diag.pointCapReached = accStats.capReached
+        async let builtRoom = Self.buildRoom(roomEnd?.data)
+        async let downsampled = accumulator.finalize(voxelSize: Self.outputVoxel)
+        let (buildOutcome, points) = await (builtRoom, downsampled)
+
+        var notes: [String] = []
+        var room: CapturedRoom?
+        switch buildOutcome {
+        case .built(let r):
+            room = r
+        case .failed(let message):
+            notes.append("RoomBuilder 실패: \(message)")
+            if let live = latestLiveRoom {
+                room = live
+                notes.append("스캔 중 마지막으로 받은 실시간 구조를 사용했습니다.")
+            }
+        case .noData:
+            if let live = latestLiveRoom {
+                room = live
+                notes.append("RoomPlan 종료 데이터가 없어 실시간 구조를 사용했습니다.")
+            }
+        }
+        if let e = roomEnd?.error { notes.append("RoomPlan 종료 오류: \(e.message)") }
+        if diag.pointCapReached { notes.append("포인트 상한에 도달해 이후 프레임은 버렸습니다.") }
+
+        let structure = room.map(StructurePrimitive.primitives(from:)) ?? []
+        let hasStructure = !structure.isEmpty
+        guard hasStructure || !points.isEmpty else {
+            phase = .failed(diag.framesWithDepth == 0
+                ? "구조와 깊이 포인트를 모두 얻지 못했습니다. 이 스캔에서 깊이 프레임이 오지 않았습니다."
+                : "구조와 포인트를 모두 얻지 못했습니다. 밝은 곳에서 벽을 따라 천천히 다시 스캔해 주세요.")
+            return
+        }
+        if !hasStructure { notes.append("RoomPlan 구조를 얻지 못해 포인트만 저장했습니다.") }
+        if points.isEmpty { notes.append("깊이 포인트를 얻지 못해 구조만 저장했습니다.") }
+
+        phase = .finishing("정렬 검증 · 물체 층 나누는 중")
+        let analysis = await Self.analyze(points: points, structure: structure)
+
+        phase = .finishing("로컬 패키지 저장 중")
+        let exported = await Self.export(room)
+        notes += exported.notes
+
+        diag.processingMs = processingLatency.summary()
+        diag.frameAgeMs = frameAgeLatency.summary()
+        diag.mainTickMs = tickLatency.summary()
+        diag.angularSpeedDegPerSec = angularSpeedRecorder.summary()
+        diag.postProcessingSeconds = Self.milliseconds(clock.now - postStart) / 1000
+
+        let outcome: ScanOutcome = hasStructure ? (points.isEmpty ? .structureOnly : .complete) : .pointsOnly
+        let metadata = ScanMetadata(
+            name: Self.defaultName(),
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            deviceModel: DeviceSupport.modelIdentifier,
+            outcome: outcome,
+            pointCount: analysis.points.count,
+            voxelSize: Self.outputVoxel,
+            structure: StructureSummary(structure),
+            clusters: analysis.clusters,
+            alignment: hasStructure && !points.isEmpty ? analysis.alignment : nil,
+            diagnostics: diag,
+            notes: notes)
+        let objects = ObjectLayering.classify(structure: structure, clusters: analysis.clusters,
+                                              floorHeight: analysis.floorHeight)
+        let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
+                                           capturedRoomJSON: exported.json, extraFiles: exported.extraFiles,
+                                           objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects))
+        do {
+            let saved = try await Self.save(contents, to: store)
+            phase = .finished(saved.id)
+        } catch {
+            phase = .failed("저장하지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
+    private func waitForRoomEnd(timeout: Duration) async {
+        guard roomEnd == nil else { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            endContinuation = c
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard let self, let pending = self.endContinuation else { return }
+                self.endContinuation = nil
+                self.diag.roomPlanEndError = (self.diag.roomPlanEndError ?? "") + " RoomPlan 종료 대기 시간 초과"
+                pending.resume()
+            }
+        }
+    }
+
+    enum BuildOutcome: Sendable {
+        case built(CapturedRoom)
+        case failed(String)
+        case noData
+    }
+
+    @concurrent
+    nonisolated static func buildRoom(_ data: CapturedRoomData?) async -> BuildOutcome {
+        guard let data else { return .noData }
+        do {
+            let builder = RoomBuilder(options: [.beautifyObjects])
+            return .built(try await builder.capturedRoom(from: data))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    @concurrent
+    nonisolated static func analyze(points: [ScanPoint], structure: [StructurePrimitive]) async -> AnalysisResult {
+        StructureAnalysis.analyze(points: points, structure: structure)
+    }
+
+    struct ExportedRoom: Sendable {
+        var json: Data?
+        var extraFiles: [String: Data] = [:]
+        var notes: [String] = []
+    }
+
+    @concurrent
+    nonisolated static func export(_ room: CapturedRoom?) async -> ExportedRoom {
+        guard let room else { return ExportedRoom() }
+        var result = ExportedRoom()
+        do {
+            result.json = try JSONEncoder().encode(room)
+        } catch {
+            result.notes.append("CapturedRoom JSON 인코딩 실패: \(error.localizedDescription)")
+        }
+        let tmp = FileManager.default.temporaryDirectory.appending(path: "room-\(UUID().uuidString).usdz")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            try room.export(to: tmp, exportOptions: .parametric)
+            result.extraFiles["room.usdz"] = try Data(contentsOf: tmp)
+        } catch {
+            result.notes.append("USDZ 내보내기 실패: \(error.localizedDescription)")
+        }
+        return result
+    }
+
+    @concurrent
+    nonisolated static func save(_ contents: ScanPackageContents, to store: ScanStore) async throws -> ScanMetadata {
+        try store.save(contents)
+    }
+
+    static func defaultName() -> String {
+        Date.now.formatted(.dateTime.year().month().day().hour().minute()) + " 스캔"
+    }
+}

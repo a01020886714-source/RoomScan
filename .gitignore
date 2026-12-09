@@ -1,0 +1,11 @@
+Build/
+DerivedData/
+xcuserdata/
+.DS_Store
+.build/
+.swiftpm/
+
+# 별도 git 저장소 (Room Scan에 포함하지 않음)
+ECC/
+superpowers/
+LG_HouseTwin/

@@ -1,0 +1,234 @@
+import RoomPlan
+import SwiftUI
+
+struct RoomCaptureContainer: UIViewRepresentable {
+    let captureView: RoomCaptureView
+
+    func makeUIView(context: Context) -> RoomCaptureView { captureView }
+    func updateUIView(_ uiView: RoomCaptureView, context: Context) {}
+}
+
+/// 스캔 화면 진입점. 컨트롤러(ARSession·RoomCaptureView 포함)는 화면이 처음 나타날 때 한 번만 만든다.
+/// (init에서 만들면 부모가 다시 그려질 때마다 버려지는 세션 객체가 생긴다.)
+struct ScanView: View {
+    let store: ScanStore
+    @State private var controller: ScanCaptureController?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let controller {
+                ScanSessionView(controller: controller)
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .onAppear {
+            if controller == nil { controller = ScanCaptureController(store: store) }
+        }
+    }
+}
+
+/// RoomCaptureView(RoomPlan 실시간 표면 미리보기·코칭) 위에
+/// 한 줄 실시간 안내, 수집 상태, 완료 버튼을 얹는다.
+private struct ScanSessionView: View {
+    let controller: ScanCaptureController
+    @State private var showDiagnostics = false
+    @Environment(AppRouter.self) private var router
+    @Environment(ScanLibrary.self) private var library
+
+    var body: some View {
+        ZStack {
+            RoomCaptureContainer(captureView: controller.captureView)
+                .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                GuidanceBanner(controller: controller)
+                Spacer()
+                if showDiagnostics { DiagnosticsPanel(controller: controller) }
+                ScanControls(controller: controller, showDiagnostics: $showDiagnostics,
+                             onCancel: cancel)
+            }
+            .padding()
+
+            PhaseOverlay(controller: controller, onDiscard: cancel)
+        }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            controller.start()
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            controller.cancel()
+        }
+        .onChange(of: controller.phase) { _, phase in
+            if case .finished(let id) = phase {
+                Task {
+                    await library.reload()
+                    router.showResult(id)
+                }
+            }
+        }
+        .sensoryFeedback(.warning, trigger: controller.warningCount)
+        .alert(controller.extraSweepPrompt?.title ?? "",
+               isPresented: Binding(get: { controller.extraSweepPrompt != nil },
+                                    set: { if !$0 { controller.extraSweepPrompt = nil } }),
+               presenting: controller.extraSweepPrompt) { _ in
+            Button("추가로 훑기") { controller.continueExtraSweep() }
+            Button("그대로 완료") { controller.finishAnyway() }
+        } message: { advice in
+            Text(advice.message)
+        }
+    }
+
+    private func cancel() {
+        controller.cancel()
+        router.popToRoot()
+    }
+}
+
+/// 실시간 한 줄 안내. guidance만 읽으므로 이 뷰만 다시 그려진다.
+private struct GuidanceBanner: View {
+    let controller: ScanCaptureController
+
+    var body: some View {
+        let kind = controller.guidance
+        Label(kind.message, systemImage: kind.systemImage)
+            .font(.headline)
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(kind.isWarning ? Color.black : Color.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(kind.isWarning ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.ultraThinMaterial.opacity(0.9)),
+                        in: RoundedRectangle(cornerRadius: 14))
+            .environment(\.colorScheme, .dark)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.25), value: kind)
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+private struct ScanControls: View {
+    let controller: ScanCaptureController
+    @Binding var showDiagnostics: Bool
+    let onCancel: () -> Void
+
+    var body: some View {
+        let stats = controller.stats
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Label(Self.compact(stats.points), systemImage: "circle.grid.3x3.fill")
+                Label(Self.time(stats.elapsed), systemImage: "timer")
+                Spacer()
+                Button {
+                    showDiagnostics.toggle()
+                } label: {
+                    Image(systemName: showDiagnostics ? "stethoscope.circle.fill" : "stethoscope.circle")
+                        .font(.title2)
+                }
+                .accessibilityLabel("진단 보기")
+            }
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.white)
+
+            HStack(spacing: 12) {
+                Button("취소", role: .cancel, action: onCancel)
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                Button(action: controller.requestFinish) {
+                    Text("완료").font(.headline).frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(controller.phase != .running)
+            }
+        }
+        .padding(14)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    static func compact(_ n: Int) -> String {
+        n >= 10_000 ? String(format: "포인트 %.1f만", Double(n) / 10_000) : "포인트 \(n)"
+    }
+
+    static func time(_ t: TimeInterval) -> String {
+        String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
+    }
+}
+
+/// 공유 ARSession 동시 수집 진단 (2Hz 갱신)
+private struct DiagnosticsPanel: View {
+    let controller: ScanCaptureController
+
+    var body: some View {
+        let s = controller.stats
+        let d = s.diagnostics
+        VStack(alignment: .leading, spacing: 3) {
+            Text("추적 \(s.tracking.rawValue) · 대기 작업 \(s.pendingJobs)/\(ScanCaptureController.maxPendingJobs)")
+            Text("관측 \(d.framesObserved) · 깊이 有 \(d.framesWithDepth) / 無 \(d.framesWithoutDepth)")
+            Text("채택 \(d.framesAdopted) · 처리 \(d.framesProcessed) · 유효깊이 \(d.lastDepthValidRatio.map { String(format: "%.0f%%", $0 * 100) } ?? "-")")
+            Text("거부 " + FrameRejection.allCases.compactMap { r in
+                let n = d.rejections(r); return n > 0 ? "\(r.rawValue) \(n)" : nil
+            }.joined(separator: " · "))
+            Text("구성 \(d.configurationAfterRoomPlanStart ?? "확인 전")")
+            if d.depthAugmentationApplied { Text("RoomPlan 구성에 sceneDepth 재적용함") }
+            Text("깊이 \(d.depthResolution ?? "-") · 영상 \(d.imageResolution ?? "-")")
+            if let p = d.processingMs { Text("처리 \(p.compact)") }
+            if let t = d.mainTickMs { Text("메인 틱 p95 \(String(format: "%.2f", t.p95))ms") }
+            if let a = d.angularSpeedDegPerSec { Text(String(format: "회전 p50 %.0f · p95 %.0f · max %.0f °/s", a.p50, a.p95, a.max)) }
+        }
+        .font(.caption2.monospaced())
+        .foregroundStyle(.green)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct PhaseOverlay: View {
+    let controller: ScanCaptureController
+    let onDiscard: () -> Void
+
+    var body: some View {
+        switch controller.phase {
+        case .finishing(let step):
+            card {
+                ProgressView().controlSize(.large).tint(.white)
+                Text(step).font(.headline)
+                Text("화면은 계속 반응합니다. 잠시 기다려 주세요.").font(.footnote).foregroundStyle(.secondary)
+            }
+        case .interrupted(let reason):
+            card {
+                Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.yellow)
+                Text("스캔이 중단됐습니다").font(.headline)
+                Text(reason).font(.subheadline).multilineTextAlignment(.center)
+                Text("지금까지 모은 구조와 포인트로 저장할 수 있습니다.").font(.footnote).foregroundStyle(.secondary)
+                HStack {
+                    Button("버리기", role: .destructive, action: onDiscard).buttonStyle(.bordered)
+                    Button("지금까지 저장", action: controller.requestFinish).buttonStyle(.borderedProminent)
+                }
+            }
+        case .failed(let message):
+            card {
+                Image(systemName: "xmark.octagon.fill").font(.largeTitle).foregroundStyle(.red)
+                Text("스캔을 저장하지 못했습니다").font(.headline)
+                Text(message).font(.subheadline).multilineTextAlignment(.center)
+                Button("돌아가기", action: onDiscard).buttonStyle(.borderedProminent)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 12, content: content)
+                .padding(24)
+                .frame(maxWidth: 340)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .environment(\.colorScheme, .dark)
+        }
+    }
+}
