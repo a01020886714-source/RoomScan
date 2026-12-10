@@ -2,7 +2,7 @@
 
 이 프로젝트 폴더 안에서만 작업한다. 위데이 프로젝트의 코드, 데이터, 번들 ID, 서명 설정, 서버, 시뮬레이터 앱을 변경하지 않는다. 기존 RoomScan 스킴과 번들 ID, 개발 팀을 사용한다.
 
-작업 전에 README.md를 읽는다. 아래 ECC 스킬은 .Codex/skills에서 제공한다. 해당 단계 전에 SKILL.md를 읽어 적용한다. 자동 탐색이 안 되면 프로젝트 내 경로를 직접 읽는다.
+작업 전에 README.md를 읽는다. 아래 ECC 스킬은 .claude/skills에서 제공한다. 해당 단계 전에 SKILL.md를 읽어 적용한다. 자동 탐색이 안 되면 프로젝트 내 경로를 직접 읽는다.
 
 - API 확인: documentation-lookup
 - 화면과 상태 구성: swiftui-patterns
