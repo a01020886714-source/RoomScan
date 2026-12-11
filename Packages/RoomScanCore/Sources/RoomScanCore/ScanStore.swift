@@ -84,9 +84,13 @@ nonisolated public struct ScanPackageContents: Sendable {
     public var extraFiles: [String: Data]
     /// 층이 붙은 물체 목록 (objects.json)
     public var objects: ObjectLayerFile?
+    /// 가전 위에서 읽은 제품 글자 (text.json). 비어 있으면 파일을 만들지 않는다
+    public var textSightings: [TextSighting]
 
     public init(metadata: ScanMetadata, points: [ScanPoint], structure: [StructurePrimitive],
-                capturedRoomJSON: Data? = nil, extraFiles: [String: Data] = [:], objects: ObjectLayerFile? = nil) {
+                capturedRoomJSON: Data? = nil, extraFiles: [String: Data] = [:], objects: ObjectLayerFile? = nil,
+                textSightings: [TextSighting] = []) {
+        self.textSightings = textSightings
         self.metadata = metadata
         self.points = points
         self.structure = structure
@@ -106,6 +110,8 @@ nonisolated public struct LoadedScan: Sendable {
     /// objects.json이 있는데 읽지 못했을 때의 이유. 이때 파일을 덮어쓰면 사용자가 고른 층을 잃으므로
     /// 먼저 `preserveUnreadableObjects`로 보관해야 한다.
     public var objectsReadError: String?
+    /// text.json. 없거나 읽지 못하면 비어 있다(물체에 붙일 글자가 없을 뿐 스캔은 연다)
+    public var textSightings: [TextSighting] = []
 }
 
 // MARK: - 파일 시스템 경계
@@ -160,6 +166,7 @@ nonisolated public struct LocalScanFileSystem: ScanFileSystem {
 /// - room.json      : RoomPlan CapturedRoom 원본 (있을 때)
 /// - points.ply     : 컬러 포인트 (있을 때)
 /// - objects.json   : 층이 붙은 물체 목록 (있을 때)
+/// - text.json      : 가전 위에서 읽은 제품 글자 [TextSighting] (있을 때)
 /// - 추가 파일 (room.usdz 등)
 ///
 /// `<UUID>.partial`에 모두 쓴 뒤 이름을 바꿔, 중간에 끊긴 패키지는 목록에 나타나지 않는다.
@@ -174,6 +181,7 @@ nonisolated public struct ScanStore: Sendable {
     public static let roomFile = "room.json"
     public static let pointsFile = "points.ply"
     public static let objectsFile = "objects.json"
+    public static let textFile = "text.json"
 
     public let root: URL
     private let fs: any ScanFileSystem
@@ -217,6 +225,10 @@ nonisolated public struct ScanStore: Sendable {
         if let objects = contents.objects {
             try fs.write(Self.encoder.encode(objects), to: partial.appending(path: Self.objectsFile))
             files.append(Self.objectsFile)
+        }
+        if !contents.textSightings.isEmpty {
+            try fs.write(Self.encoder.encode(contents.textSightings), to: partial.appending(path: Self.textFile))
+            files.append(Self.textFile)
         }
         for (name, data) in contents.extraFiles.sorted(by: { $0.key < $1.key }) {
             try fs.write(data, to: partial.appending(path: name))
@@ -273,8 +285,13 @@ nonisolated public struct ScanStore: Sendable {
                 objectsReadError = "\(error)"
             }
         }
+        var text: [TextSighting] = []
+        if metadata.files.contains(Self.textFile),
+           let data = try? fs.read(from: dir.appending(path: Self.textFile)) {
+            text = (try? Self.decoder.decode([TextSighting].self, from: data)) ?? []
+        }
         return LoadedScan(metadata: metadata, points: points, structure: structure, packageURL: dir,
-                          objects: objects, objectsReadError: objectsReadError)
+                          objects: objects, objectsReadError: objectsReadError, textSightings: text)
     }
 
     /// 읽지 못하는 objects.json을 지우지 않고 `objects-unreadable-<시각>.json`으로 옮긴다. 옮긴 파일 이름을 돌려준다.

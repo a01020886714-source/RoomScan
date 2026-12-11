@@ -140,8 +140,9 @@ final class ResultModel {
             let rules = ObjectLayering.classify(structure: loaded.structure, clusters: a.clusters, floorHeight: a.floorHeight)
             // 덩어리 번호가 바뀌었으므로 RoomPlan 물체에 고른 층만 이어 간다
             let merged = ObjectLayering.merge(rules: rules, saved: saved.filter { $0.source == .roomPlan })
+            let fronted = ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight)
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
-                                       objects: ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight))
+                                       objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
             do {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
@@ -164,8 +165,9 @@ final class ResultModel {
         let rules = ObjectLayering.classify(structure: loaded.structure, clusters: metadata.clusters, floorHeight: floor)
         // 가전 앞면은 점에서 매번 다시 잰다(측정 방식이 바뀌면 예전 스캔에도 반영). 바뀌었을 때만 저장된다
         let merged = ObjectLayering.merge(rules: rules, saved: saved)
+        let fronted = ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor)
         let file = ObjectLayerFile(floorHeight: floor,
-                                   objects: ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor))
+                                   objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
         if canWrite, loaded.objects != file {
             do {
                 metadata = try store.saveObjects(file, for: id)
@@ -480,6 +482,10 @@ private struct ScanInfoSheet: View {
                         row("회전 속도", String(format: "p50 %.0f · p95 %.0f · max %.0f °/s", a.p50, a.p95, a.max))
                     }
                     row("최대 대기 작업", "\(d.maxPendingJobs)")
+                    if let n = d.textReads {
+                        row("글자 읽기", "\(n)회 · 제품 글자 \(d.textSightingsRead ?? 0)개 중 가전 위 \(d.textSightingsKept ?? 0)개")
+                        if let t = d.textReadMs { row("글자 읽기 시간", t.compact) }
+                    }
                     row("압축 · 상한 도달", "\(d.compactions)회 · \(d.pointCapReached ? "예" : "아니오")")
                     row("스캔 시간", String(format: "%.0f초", d.durationSeconds))
                     if let s = d.postProcessingSeconds { row("후처리", String(format: "%.1f초", s)) }
@@ -574,12 +580,21 @@ extension LayeredObject {
         return s
     }
 
+    /// 스캔 중 읽은 제품 글자(가전만). 예: "읽은 글자: LG · DIOS · M873GBB031(3회)"
+    var readTextLine: String? {
+        guard let r = readText else { return nil }
+        var parts = (r.brands.prefix(1) + r.series.prefix(2)).map(\.text)
+        if let m = r.models.first { parts.append(m.count >= ProductText.confirmCount ? "\(m.text)(\(m.count)회)" : "\(m.text)?") }
+        return parts.isEmpty ? nil : "읽은 글자: " + parts.joined(separator: " · ")
+    }
+
     /// 임시로 골랐지만 하우스트윈 파일에는 남는 기존 가전
     var isKeptAppliance: Bool { layer == .temporary && isAppliance }
 
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
         if let frontText { lines.append(frontText) }
+        if let readTextLine { lines.append(readTextLine) }
         if decidedBy == .user { lines.append("직접 고른 층") } else { lines.append(reason) }
         return lines.joined(separator: "\n")
     }
@@ -633,6 +648,9 @@ private struct ObjectLayerRow: View {
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
                     Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let read = object.readTextLine {
+                    Text(read).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if object.isKeptAppliance {
                     Text("기존 가전은 하우스트윈에서 숨기고 바꿀 수 있어요. 하우스트윈 파일에는 남깁니다.")

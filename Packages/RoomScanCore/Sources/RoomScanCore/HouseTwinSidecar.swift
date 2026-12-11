@@ -85,11 +85,13 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var front: Front?
         public var scannedMM: Millimeters
         public var sizeSource: SizeSource
+        /// 스캔 중 읽은 브랜드·제품군·모델명. 카탈로그에서 제품을 찾는 단서(판정은 하우스트윈이)
+        public var readText: ReadText?
 
         enum CodingKeys: String, CodingKey {
             case roomPlanID, category, confidence, inUSDZ, hideRequested, center, yawDegrees, box, front
             case scannedMM = "scanned_mm"
-            case sizeSource
+            case sizeSource, readText
         }
     }
 
@@ -114,6 +116,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             case applianceDepth
             /// 가전 앞면을 못 잼(옆 장과 경계가 없음, 레인지 등)
             case applianceFront
+            /// 가전 모델명을 못 읽음(또는 한 번만 읽어 확실하지 않음)
+            case applianceModel
             /// 벽을 거의 못 봄
             case wallUnseen
             /// 벽 일부 구간을 못 봄
@@ -205,11 +209,20 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                                         message: String(format: "%@ 높이: 윗면만 보여 모릅니다. 가로·깊이 %.0f×%.0fcm는 RoomPlan 상자 값입니다.",
                                                         name, obj.dimensions.x * 100, obj.dimensions.z * 100)))
             }
+            if obj.readText?.confirmedModel == nil {
+                let brand = obj.readText?.brands.first.map { " (\($0.text))" } ?? ""
+                let message = if let once = obj.readText?.models.first {
+                    "\(name)\(brand) 모델명: \(once.text)를 한 번만 읽어 확실하지 않습니다."
+                } else {
+                    "\(name)\(brand) 모델명: 스캔 중 읽지 못했습니다."
+                }
+                unknowns.append(Unknown(kind: .applianceModel, target: obj.id, message: message))
+            }
             return Appliance(roomPlanID: uuid, category: obj.category, confidence: obj.confidence,
                              inUSDZ: true, hideRequested: obj.layer == .temporary,
                              center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
                              scannedMM: size,
-                             sizeSource: front == nil ? .roomPlanBox : .lidarFront)
+                             sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText)
         }
 
         let wallItems = walls.map { w in

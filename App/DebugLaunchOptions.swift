@@ -59,7 +59,9 @@ enum DebugLaunchOptions {
                 let loaded = try store.load(id: id)
                 let file = try ScanStore.decoder.decode(ObjectLayerFile.self, from: Data(contentsOf: docs.appending(path: "Scans/\(id.uuidString)/objects.json")))
                 // 새 버전으로 아직 열지 않은 스캔은 objects.json에 앞면이 없으므로 여기서 잰다(결과 화면과 같게)
-                let objects = ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight)
+                let objects = ProductText.annotate(
+                    ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight),
+                    sightings: loaded.textSightings)
                 let ev = ResultModel.evidence(points: loaded.points, structure: loaded.structure)
                 var alignment = loaded.metadata.alignment
                 if alignment?.surfaceOffset == nil, !loaded.points.isEmpty {

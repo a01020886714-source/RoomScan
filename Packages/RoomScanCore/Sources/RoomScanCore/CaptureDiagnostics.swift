@@ -133,6 +133,15 @@ nonisolated public struct CaptureDiagnostics: Codable, Sendable, Equatable {
     public var angularSpeedDegPerSec: LatencySummary?
     public var postProcessingSeconds: Double?
 
+    // 글자 읽기(제품 브랜드·모델명). 예전 파일에는 없다
+    /// 글자를 읽은 프레임 수
+    public var textReads: Int?
+    /// 프레임 하나 읽는 시간(ms)
+    public var textReadMs: LatencySummary?
+    /// 읽은 제품 글자 수(저장 전, 가전 밖 글자 포함) · 저장한 수(가전 위)
+    public var textSightingsRead: Int?
+    public var textSightingsKept: Int?
+
     public init() {}
 
     public mutating func reject(_ reason: FrameRejection) {

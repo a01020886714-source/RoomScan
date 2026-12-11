@@ -7,6 +7,8 @@ import RoomPlan
 ///
 /// 핫패스: ARSession.currentFrame (100ms 틱, 메인) → 채택 판정(간격·추적·자세 변화·대기 작업 상한)
 ///        → FrameProcessor.process (@concurrent) → PointAccumulator (actor) → 메인에 카운트 반영
+/// 곁가지: 1초에 한 번, 점 처리 작업이 밀려 있지 않을 때만 밝기·깊이를 복사해 TextReader(@concurrent)로 제품 글자를 읽는다.
+///        한 번에 하나만, 바쁘면 건너뛴다(핫패스 우선).
 /// ARSession의 delegate는 RoomPlan이 쓸 수 있으므로 앱은 설정하지 않고 폴링만 한다.
 @Observable
 final class ScanCaptureController {
@@ -77,6 +79,11 @@ final class ScanCaptureController {
     @ObservationIgnored private var processingLatency = LatencyRecorder()
     @ObservationIgnored private var frameAgeLatency = LatencyRecorder()
     @ObservationIgnored private var tickLatency = LatencyRecorder()
+    @ObservationIgnored private var textSightings: [TextSighting] = []
+    @ObservationIgnored private var textInFlight = false
+    @ObservationIgnored private var lastTextAttempt: TimeInterval = 0
+    @ObservationIgnored private var textReads = 0
+    @ObservationIgnored private var textLatency = LatencyRecorder()
 
     // MARK: 튜닝 값
     static let tickInterval: Duration = .milliseconds(100)
@@ -86,6 +93,9 @@ final class ScanCaptureController {
     static let minRotationDegrees: Float = 3
     static let outputVoxel: Float = 0.02
     static let statsPublishInterval: TimeInterval = 0.5
+    /// 제품 글자 읽기 간격과 한 스캔에서 모을 최대 개수
+    static let textReadInterval: TimeInterval = 1.0
+    static let maxTextSightings = 2000
 
     init(store: ScanStore) {
         self.store = store
@@ -226,6 +236,7 @@ final class ScanCaptureController {
                 diag.imageResolution = "\(Int(r.width))×\(Int(r.height))"
             }
             considerAdoption(frame, tracking: tracking, now: now)
+            considerTextRead(frame, tracking: tracking, now: now, elapsed: elapsed)
         }
 
         // RoomPlan 시작 후에도 깊이가 전혀 없으면 한 번 더 구성을 확인한다.
@@ -301,6 +312,26 @@ final class ScanCaptureController {
             }
             self?.completeJob(output, outcome: outcome)
         }
+    }
+
+    /// 제품 글자 읽기. 점 수집보다 뒤에 둔다: 점 처리 작업이 밀려 있으면 건너뛴다.
+    private func considerTextRead(_ frame: ARFrame, tracking: TrackingSignal, now: TimeInterval, elapsed: TimeInterval) {
+        guard !textInFlight, tracking == .normal, now - lastTextAttempt >= Self.textReadInterval,
+              pendingJobs < Self.maxPendingJobs, textSightings.count < Self.maxTextSightings else { return }
+        lastTextAttempt = now
+        guard let input = TextFrameInput(frame: frame, time: elapsed) else { return }
+        textInFlight = true
+        Task { [weak self] in
+            let output = await TextReader.read(input)
+            self?.completeTextRead(output)
+        }
+    }
+
+    private func completeTextRead(_ output: TextReader.Output) {
+        textInFlight = false
+        textReads += 1
+        textLatency.record(output.ms)
+        textSightings.append(contentsOf: output.sightings.prefix(Self.maxTextSightings - textSightings.count))
     }
 
     private func completeJob(_ output: FrameProcessingOutput, outcome: PointAccumulator.AddOutcome?) {
@@ -487,6 +518,17 @@ final class ScanCaptureController {
         diag.angularSpeedDegPerSec = angularSpeedRecorder.summary()
         diag.postProcessingSeconds = Self.milliseconds(clock.now - postStart) / 1000
 
+        let classified = ApplianceFront.annotate(
+            ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+            points: analysis.points, floorHeight: analysis.floorHeight)
+        // 가전 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
+        let text = ProductText.keepOnAppliances(textSightings, objects: classified)
+        let objects = ProductText.annotate(classified, sightings: text)
+        diag.textReads = textReads
+        diag.textReadMs = textLatency.summary()
+        diag.textSightingsRead = textSightings.count
+        diag.textSightingsKept = text.count
+
         let outcome: ScanOutcome = hasStructure ? (points.isEmpty ? .structureOnly : .complete) : .pointsOnly
         let metadata = ScanMetadata(
             name: Self.defaultName(),
@@ -500,12 +542,10 @@ final class ScanCaptureController {
             alignment: hasStructure && !points.isEmpty ? analysis.alignment : nil,
             diagnostics: diag,
             notes: notes)
-        let objects = ApplianceFront.annotate(
-            ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
-            points: analysis.points, floorHeight: analysis.floorHeight)
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
                                            capturedRoomJSON: exported.json, extraFiles: exported.extraFiles,
-                                           objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects))
+                                           objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects),
+                                           textSightings: text)
         do {
             let saved = try await Self.save(contents, to: store)
             phase = .finished(saved.id)
