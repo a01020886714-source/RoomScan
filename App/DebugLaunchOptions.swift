@@ -14,6 +14,8 @@ enum DebugLaunchOptions {
     static var showSpaceInitially: Bool { UserDefaults.standard.bool(forKey: "RoomScanShowSpace") }
     /// `-RoomScanShowObjects YES`: 결과 화면을 열 때 물체 층 목록을 바로 띄운다(시뮬레이터 화면 확인용)
     static var showObjectsInitially: Bool { UserDefaults.standard.bool(forKey: "RoomScanShowObjects") }
+    /// `-RoomScanShowInfo YES`: 결과 화면을 열 때 스캔 정보 시트를 바로 띄운다(시뮬레이터 화면 확인용)
+    static var showInfoInitially: Bool { UserDefaults.standard.bool(forKey: "RoomScanShowInfo") }
 
     static var initialDisplayMode: DisplayMode {
         UserDefaults.standard.string(forKey: "RoomScanDisplayMode").flatMap(DisplayMode.init(rawValue:)) ?? .combined
@@ -54,11 +56,25 @@ enum DebugLaunchOptions {
                 catch { log.append("\(name) 실패: \(error)") }
             }
             do {
-                let objects = try ScanStore.decoder.decode(ObjectLayerFile.self, from: Data(contentsOf: docs.appending(path: "Scans/\(id.uuidString)/objects.json"))).all
-                let made = try await HouseTwinExport.make(packageURL: docs.appending(path: "Scans/\(id.uuidString)"), objects: objects)
-                let dest = out.appending(path: HouseTwinExport.fileName)
-                try? fm.removeItem(at: dest)
-                try fm.copyItem(at: made.url, to: dest)
+                let loaded = try store.load(id: id)
+                let file = try ScanStore.decoder.decode(ObjectLayerFile.self, from: Data(contentsOf: docs.appending(path: "Scans/\(id.uuidString)/objects.json")))
+                let objects = file.all
+                let ev = ResultModel.evidence(points: loaded.points, structure: loaded.structure)
+                var alignment = loaded.metadata.alignment
+                if alignment?.surfaceOffset == nil, !loaded.points.isEmpty {
+                    alignment = StructureAnalysis.alignment(points: loaded.points, structure: loaded.structure)
+                }
+                let sidecar = HouseTwinSidecar.make(
+                    scan: .init(id: id, createdAt: loaded.metadata.createdAt, appVersion: loaded.metadata.appVersion),
+                    objects: objects, walls: ev.walls, floorHeight: file.floorHeight, levels: ev.levels,
+                    alignment: alignment, hasPoints: ev.hasPoints)
+                let made = try await HouseTwinExport.make(packageURL: docs.appending(path: "Scans/\(id.uuidString)"),
+                                                          objects: objects, sidecar: sidecar)
+                for src in made.urls {
+                    let dest = out.appending(path: src.lastPathComponent)
+                    try? fm.removeItem(at: dest)
+                    try fm.copyItem(at: src, to: dest)
+                }
                 log.append("housetwin ok kept=\(made.kept) removed=\(made.removed) keptAppliances=\(made.keptAppliances)")
             } catch { log.append("housetwin 실패: \(error)") }
             do {

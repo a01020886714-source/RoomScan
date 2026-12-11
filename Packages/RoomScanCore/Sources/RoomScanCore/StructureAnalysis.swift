@@ -99,9 +99,22 @@ nonisolated public struct AlignmentReport: Codable, Sendable, Equatable {
     public var nearWallPoints: Int
     /// 그중 5cm 이내인 점의 비율
     public var inlierRatio: Float
-    /// 벽 평면까지의 중앙 거리(미터)
+    /// 벽 평면까지의 중앙 거리(미터). 벽 앞 물건 점도 섞여 부엌처럼 벽에 붙은 물건이 많으면 커진다
     public var medianDistance: Float?
+    /// LiDAR 벽면이 RoomPlan 벽에서 떨어진 거리의 대표값(벽 길이 가중 중앙값, m). 판정은 이 값으로 한다.
+    /// 예전 스캔 파일에는 없다(nil)
+    public var surfaceOffset: Float?
     public var verdict: Verdict
+
+    public init(wallCount: Int, nearWallPoints: Int, inlierRatio: Float, medianDistance: Float?,
+                surfaceOffset: Float? = nil, verdict: Verdict) {
+        self.wallCount = wallCount
+        self.nearWallPoints = nearWallPoints
+        self.inlierRatio = inlierRatio
+        self.medianDistance = medianDistance
+        self.surfaceOffset = surfaceOffset
+        self.verdict = verdict
+    }
 }
 
 nonisolated public struct AnalysisResult: Sendable {
@@ -339,8 +352,15 @@ nonisolated public enum StructureAnalysis {
         let median = distances[distances.count / 2]
         let inliers = distances.reduce(0) { $1 <= options.alignmentInlier ? $0 + 1 : $0 }
         let ratio = Float(inliers) / Float(distances.count)
+        // 실측(부엌 스캔 3633AAF3): 벽면은 RoomPlan 벽에서 0.5–5.5cm인데, 장·가전 점이 섞여 중앙 거리가 9.7cm → 거짓 '어긋남'.
+        // 그래서 벽마다 가장 바깥 빽빽한 면(실제 벽면)의 위치로 판정한다. 벽면을 못 찾으면 예전 방식.
+        let surface = WallEvidenceAnalysis.typicalOffset(WallEvidenceAnalysis.analyze(points: points, structure: structure))
+        let verdict: AlignmentReport.Verdict = if let surface {
+            surface <= options.alignedMedianLimit ? .aligned : .misaligned
+        } else {
+            median <= options.alignedMedianLimit ? .aligned : .misaligned
+        }
         return AlignmentReport(wallCount: walls.count, nearWallPoints: distances.count,
-                               inlierRatio: ratio, medianDistance: median,
-                               verdict: median <= options.alignedMedianLimit ? .aligned : .misaligned)
+                               inlierRatio: ratio, medianDistance: median, surfaceOffset: surface, verdict: verdict)
     }
 }

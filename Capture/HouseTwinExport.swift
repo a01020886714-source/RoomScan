@@ -14,6 +14,9 @@ import RoomPlan
 nonisolated enum HouseTwinExport {
     struct Output: Sendable {
         var url: URL
+        /// 정보 파일(RoomScan-housetwin.json). 만들 정보가 없으면 nil
+        var sidecarURL: URL?
+        var urls: [URL] { [url] + (sidecarURL.map { [$0] } ?? []) }
         var removed: Int
         var kept: Int
         /// 임시로 골랐지만 기존 가전이라 남긴 물체 수
@@ -61,7 +64,7 @@ nonisolated enum HouseTwinExport {
 
     /// 새 임시 폴더에 `RoomPlan.usdz`를 만든다
     @concurrent
-    static func make(packageURL: URL, objects: [LayeredObject]) async throws -> Output {
+    static func make(packageURL: URL, objects: [LayeredObject], sidecar: HouseTwinSidecar? = nil) async throws -> Output {
         let roomURL = packageURL.appending(path: "room.json")
         guard FileManager.default.fileExists(atPath: roomURL.path) else { throw ExportError.noRoom }
         let filtered = try filteredRoomJSON(Data(contentsOf: roomURL), removing: temporaryRoomPlanIDs(objects))
@@ -70,7 +73,13 @@ nonisolated enum HouseTwinExport {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: fileName)
         try room.export(to: url, exportOptions: .mesh)
-        return Output(url: url, removed: filtered.removed, kept: filtered.kept,
+        var sidecarURL: URL?
+        if let sidecar {
+            let s = dir.appending(path: HouseTwinSidecar.fileName)
+            try HouseTwinSidecar.encoder.encode(sidecar).write(to: s, options: .atomic)
+            sidecarURL = s
+        }
+        return Output(url: url, sidecarURL: sidecarURL, removed: filtered.removed, kept: filtered.kept,
                       keptAppliances: keptApplianceCount(objects))
     }
 }

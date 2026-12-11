@@ -1,0 +1,261 @@
+import Foundation
+import simd
+
+/// 하우스트윈용 RoomPlan.usdz와 함께 보내는 정보 파일(`RoomScan-housetwin.json`).
+///
+/// USDZ에는 RoomPlan 상자만 들어간다. 여기에는 Room Scan이 LiDAR로 더 알아낸 것과 모르는 것을 적는다.
+/// - 기존 가전: 앞면 실측(LiDAR), 사용자가 숨기기를 원하는지. 하우스트윈은 물체 번호(o1, o2…)를 파일 순서로 붙이므로
+///   RoomPlan id와 위치(`center`, USDZ와 같은 좌표)로 맞춘다. 크기는 하우스트윈 `scanned_mm`과 같은 꼴(모르면 null).
+/// - 벽: 실제 벽면 위치(`surfaceOffset`)와 LiDAR로 본 구간(`seen`, 하우스트윈 `Wall.seen_m`과 같은 뜻).
+/// - 모르는 값: 가려진 깊이, 못 본 벽 구간 등. 하우스트윈이 고객에게 물어볼 후보.
+/// 좌표는 RoomPlan 월드(m, y 위), RoomPlan.usdz와 같다.
+nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
+    public static let formatName = "roomscan.housetwin-sidecar"
+    public static let currentFormatVersion = 1
+    public static let fileName = "RoomScan-housetwin.json"
+
+    public struct Scan: Codable, Sendable, Equatable {
+        public var id: UUID
+        public var createdAt: Date
+        public var appVersion: String
+
+        public init(id: UUID, createdAt: Date, appVersion: String) {
+            self.id = id
+            self.createdAt = createdAt
+            self.appVersion = appVersion
+        }
+    }
+
+    /// 하우스트윈 `scanned_mm`과 같은 꼴. 모르는 값은 키를 빼지 않고 null로 쓴다
+    public struct Millimeters: Codable, Sendable, Equatable {
+        public var w: Int?
+        public var h: Int?
+        public var d: Int?
+
+        public init(w: Int?, h: Int?, d: Int?) {
+            self.w = w
+            self.h = h
+            self.d = d
+        }
+
+        init(meters w: Float?, _ h: Float?, _ d: Float?) {
+            func mm(_ v: Float?) -> Int? { v.map { Int(($0 * 1000).rounded()) } }
+            self.init(w: mm(w), h: mm(h), d: mm(d))
+        }
+
+        enum CodingKeys: String, CodingKey { case w, h, d }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(w, forKey: .w)
+            try c.encode(h, forKey: .h)
+            try c.encode(d, forKey: .d)
+        }
+    }
+
+    public struct Front: Codable, Sendable, Equatable {
+        public var width: Float
+        public var height: Float
+        public var bottomAboveFloor: Float?
+        public var topAboveFloor: Float?
+        /// 앞면 가운데(월드)
+        public var center: SIMD3<Float>
+        public var method: FrontMeasure.Method
+    }
+
+    public struct Appliance: Codable, Sendable, Equatable {
+        public enum SizeSource: String, Codable, Sendable {
+            /// 가로·높이는 LiDAR 앞면 실측
+            case lidarFront
+            /// RoomPlan 상자(옆 장까지 넓게 잡히는 일이 많다)
+            case roomPlanBox
+        }
+
+        public var roomPlanID: UUID
+        public var category: String
+        public var confidence: String
+        /// RoomPlan.usdz에 들어 있는지. 기존 가전은 임시로 골라도 남긴다
+        public var inUSDZ: Bool
+        /// 사용자가 임시로 골랐다 = 하우스트윈에서 숨기고 바꾸기를 원할 수 있다
+        public var hideRequested: Bool
+        /// RoomPlan 상자 가운데·방향·크기
+        public var center: SIMD3<Float>
+        public var yawDegrees: Float
+        public var box: SIMD3<Float>
+        public var front: Front?
+        public var scannedMM: Millimeters
+        public var sizeSource: SizeSource
+
+        enum CodingKeys: String, CodingKey {
+            case roomPlanID, category, confidence, inUSDZ, hideRequested, center, yawDegrees, box, front
+            case scannedMM = "scanned_mm"
+            case sizeSource
+        }
+    }
+
+    public struct Wall: Codable, Sendable, Equatable {
+        public var roomPlanID: UUID
+        public var number: Int
+        /// 벽 아래 가운데 줄 양 끝(월드 x, z)
+        public var start: SIMD2<Float>
+        public var end: SIMD2<Float>
+        public var length: Float
+        public var height: Float
+        /// 실제 벽면이 RoomPlan 벽에서 방 안쪽(+)으로 떨어진 거리. 못 재면 null
+        public var surfaceOffset: Float?
+        /// `start`에서 잰, LiDAR로 본 구간들
+        public var seen: [ClosedRange<Float>]
+        public var seenRatio: Float
+    }
+
+    public struct Unknown: Codable, Sendable, Equatable {
+        public enum Kind: String, Codable, Sendable {
+            /// 가전 깊이(앞면만 보임)
+            case applianceDepth
+            /// 가전 앞면을 못 잼(옆 장과 경계가 없음, 레인지 등)
+            case applianceFront
+            /// 벽을 거의 못 봄
+            case wallUnseen
+            /// 벽 일부 구간을 못 봄
+            case wallPartlySeen
+            /// 실제 벽면이 RoomPlan 벽과 크게 다름(창 안쪽, 단차 등)
+            case wallOffset
+            case ceiling
+            case floor
+            /// LiDAR 점이 없어 모두 RoomPlan 추정
+            case noPoints
+        }
+
+        public var kind: Kind
+        /// 대상 id(`roomplan:<UUID>` 또는 벽 UUID). 방 전체면 null
+        public var target: String?
+        public var message: String
+    }
+
+    public var format = Self.formatName
+    public var formatVersion = Self.currentFormatVersion
+    public var units = "m"
+    public var frame = "RoomPlan 월드 좌표(y 위), RoomPlan.usdz와 같음"
+    public var scan: Scan
+    public var floorHeight: Float?
+    public var ceilingAboveFloor: Float?
+    public var ceilingFromPoints: Bool
+    public var alignment: AlignmentReport?
+    public var appliances: [Appliance]
+    public var walls: [Wall]
+    public var unknowns: [Unknown]
+
+    public struct Options: Sendable {
+        /// 이보다 못 본 구간이 길면 '일부 못 봄'
+        public var minUnseen: Float = 0.30
+        /// 이보다 본 비율이 낮으면 '거의 못 봄'
+        public var unseenRatio: Float = 0.10
+        /// 이보다 벽면이 RoomPlan 벽에서 멀면 알린다
+        public var largeOffset: Float = 0.05
+        /// 이보다 짧은 벽(기둥 옆면 등)은 알리지 않는다
+        public var minWallLength: Float = 0.5
+        public init() {}
+    }
+
+    public static func make(scan: Scan, objects: [LayeredObject], walls: [WallEvidence], floorHeight: Float?,
+                            levels: StructureAnalysis.Levels?, alignment: AlignmentReport?, hasPoints: Bool,
+                            options o: Options = Options()) -> HouseTwinSidecar {
+        var unknowns: [Unknown] = []
+        if !hasPoints {
+            unknowns.append(Unknown(kind: .noPoints, target: nil,
+                                    message: "LiDAR 점이 없어 모든 크기·위치가 RoomPlan 추정입니다."))
+        }
+        if floorHeight == nil {
+            unknowns.append(Unknown(kind: .floor, target: nil, message: "바닥 높이를 찾지 못했습니다."))
+        }
+        var ceiling: Float?
+        if let c = levels?.ceiling, let f = floorHeight { ceiling = c - f }
+        if hasPoints, levels?.ceilingFromPoints != true {
+            unknowns.append(Unknown(kind: .ceiling, target: nil,
+                                    message: "천장을 LiDAR로 못 봤습니다. 천장 높이는 RoomPlan 벽 높이 추정입니다."))
+        }
+
+        let appliances = objects.filter(\.isAppliance).compactMap { obj -> Appliance? in
+            guard let uuid = UUID(uuidString: String(obj.id.dropFirst("roomplan:".count))) else { return nil }
+            let name = ObjectLayering.koreanName(obj.category)
+            let t = obj.transform
+            let yaw = atan2(-t.columns.0.z, t.columns.0.x) * 180 / .pi
+            var front: Front?
+            if let f = obj.front {
+                let c = t * SIMD4(f.center.x, f.center.y, f.plane, 1)
+                front = Front(width: f.width, height: f.height, bottomAboveFloor: f.bottomAboveFloor,
+                              topAboveFloor: f.topAboveFloor, center: SIMD3(c.x, c.y, c.z), method: f.method)
+            }
+            let size: Millimeters
+            if ApplianceFront.frontCategories.contains(obj.category) {
+                // 앞면이 보이는 가전: 깊이는 장 안에 묻혀 모른다
+                size = Millimeters(meters: front?.width ?? obj.dimensions.x, front?.height ?? obj.dimensions.y, nil)
+                unknowns.append(Unknown(kind: .applianceDepth, target: obj.id,
+                                        message: String(format: "%@ 깊이: 앞면만 보여 모릅니다(RoomPlan 상자 %.0fcm는 추정).",
+                                                        name, obj.dimensions.z * 100)))
+                if front == nil {
+                    unknowns.append(Unknown(kind: .applianceFront, target: obj.id,
+                                            message: String(format: "%@ 가로·높이: 옆 장과 경계가 보이지 않아 LiDAR로 못 쟀습니다(RoomPlan 상자 %.0f×%.0fcm).",
+                                                            name, obj.dimensions.x * 100, obj.dimensions.y * 100)))
+                }
+            } else {
+                // 레인지(쿡탑): 윗면이 보이므로 가로·깊이는 RoomPlan 상자, 높이(상판 아래 몸체)는 모른다
+                size = Millimeters(meters: obj.dimensions.x, nil, obj.dimensions.z)
+                unknowns.append(Unknown(kind: .applianceFront, target: obj.id,
+                                        message: String(format: "%@ 높이: 윗면만 보여 모릅니다. 가로·깊이 %.0f×%.0fcm는 RoomPlan 상자 값입니다.",
+                                                        name, obj.dimensions.x * 100, obj.dimensions.z * 100)))
+            }
+            return Appliance(roomPlanID: uuid, category: obj.category, confidence: obj.confidence,
+                             inUSDZ: true, hideRequested: obj.layer == .temporary,
+                             center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
+                             scannedMM: size,
+                             sizeSource: front == nil ? .roomPlanBox : .lidarFront)
+        }
+
+        let wallItems = walls.map { w in
+            Wall(roomPlanID: w.id, number: w.number, start: SIMD2(w.start.x, w.start.z), end: SIMD2(w.end.x, w.end.z),
+                 length: w.length, height: w.height, surfaceOffset: w.offset, seen: w.seen, seenRatio: w.seenRatio)
+        }
+        if hasPoints {
+            for w in walls where w.length >= o.minWallLength {
+                let id = w.id.uuidString
+                if w.seenRatio < o.unseenRatio {
+                    unknowns.append(Unknown(kind: .wallUnseen, target: id,
+                                            message: String(format: "벽 %d(%.2fm): LiDAR로 거의 못 봤습니다. 위치는 RoomPlan 추정입니다.",
+                                                            w.number, w.length)))
+                    continue
+                }
+                let gaps = w.unseen.filter { $0.upperBound - $0.lowerBound >= o.minUnseen }
+                if !gaps.isEmpty {
+                    let total = gaps.reduce(0) { $0 + $1.upperBound - $1.lowerBound }
+                    let list = gaps.map { String(format: "%.1f–%.1fm", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+                    unknowns.append(Unknown(kind: .wallPartlySeen, target: id,
+                                            message: String(format: "벽 %d: %.1fm를 못 봤습니다(%@, 가구 뒤이거나 스캔 안 함).",
+                                                            w.number, total, list)))
+                }
+                if let off = w.offset, abs(off) > o.largeOffset {
+                    unknowns.append(Unknown(kind: .wallOffset, target: id,
+                                            message: String(format: "벽 %d: 실제 벽면이 RoomPlan 벽보다 %.0fcm %@에 있습니다(창 안쪽·단차일 수 있음).",
+                                                            w.number, abs(off) * 100, off > 0 ? "안쪽" : "바깥쪽")))
+                }
+            }
+        }
+
+        return HouseTwinSidecar(scan: scan, floorHeight: floorHeight, ceilingAboveFloor: ceiling,
+                                ceilingFromPoints: levels?.ceilingFromPoints ?? false, alignment: alignment,
+                                appliances: appliances, walls: wallItems, unknowns: unknowns)
+    }
+
+    public static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+
+    public static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+}

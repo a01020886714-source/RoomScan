@@ -13,6 +13,7 @@ final class ResultModel {
     private(set) var objects: [LayeredObject] = []
     private(set) var saveError: String?
     private var floorHeight: Float?
+    private var evidence = Evidence(walls: [], levels: nil, hasPoints: false)
     private var scanID: UUID?
     private var store: ScanStore?
 
@@ -43,6 +44,7 @@ final class ResultModel {
             self.store = store
             objects = loaded.objects.all
             floorHeight = loaded.objects.floorHeight
+            evidence = loaded.evidence
             state = .loaded(loaded.metadata, loaded.content, loaded.packageURL)
         } catch {
             state = .failed("스캔을 열지 못했습니다: \(error.localizedDescription)")
@@ -50,6 +52,14 @@ final class ResultModel {
     }
 
     func clearSaveError() { saveError = nil }
+
+    /// 하우스트윈 정보 파일(모르는 값 포함). 지금 층(직접 고른 층 포함)으로 만든다
+    func sidecar() -> HouseTwinSidecar? {
+        guard case .loaded(let meta, _, _) = state else { return nil }
+        return HouseTwinSidecar.make(scan: .init(id: meta.id, createdAt: meta.createdAt, appVersion: meta.appVersion),
+                                     objects: objects, walls: evidence.walls, floorHeight: floorHeight,
+                                     levels: evidence.levels, alignment: meta.alignment, hasPoints: evidence.hasPoints)
+    }
 
     func setLayer(_ layer: ObjectLayer, for id: String) {
         guard let i = objects.firstIndex(where: { $0.id == id }), objects[i].layer != layer else { return }
@@ -82,6 +92,21 @@ final class ResultModel {
         var content: SceneContent
         var packageURL: URL
         var objects: ObjectLayerFile
+        var evidence: Evidence
+    }
+
+    /// 벽마다 실제 벽면 위치·본 구간, 바닥·천장 높이 (모르는 값·하우스트윈 정보 파일에 쓴다)
+    struct Evidence: Sendable {
+        var walls: [WallEvidence]
+        var levels: StructureAnalysis.Levels?
+        var hasPoints: Bool
+    }
+
+    nonisolated static func evidence(points: [ScanPoint], structure: [StructurePrimitive]) -> Evidence {
+        let walls = structure.filter { $0.kind == .wall }
+        return Evidence(walls: points.isEmpty ? [] : WallEvidenceAnalysis.analyze(points: points, structure: structure),
+                        levels: walls.isEmpty ? nil : StructureAnalysis.estimatedLevels(points: points, walls: walls),
+                        hasPoints: !points.isEmpty)
     }
 
     /// 파일 읽기·PLY 디코딩·물체 층 나누기·SceneKit 버퍼 준비 (메인 밖)
@@ -121,7 +146,8 @@ final class ResultModel {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
                               content: SceneContent(points: a.points, structure: surfaces, objects: file.all),
-                              packageURL: loaded.packageURL, objects: file)
+                              packageURL: loaded.packageURL, objects: file,
+                              evidence: evidence(points: a.points, structure: loaded.structure))
             } catch {
                 notes.append("새 분석 결과를 저장하지 못해 이전 분석으로 보여 줍니다(\(error.localizedDescription)). 덩어리 층을 바꿔도 다음에 열 때 다시 분석하면서 사라질 수 있습니다.")
                 canWrite = false
@@ -148,9 +174,14 @@ final class ResultModel {
             }
         }
         metadata.notes += notes
+        // 예전 판정(벽 근처 모든 점의 중앙 거리)은 벽 앞 장·가전 때문에 거짓 '어긋남'이 났다. 벽면 위치로 다시 판정해 보여 준다(저장은 안 함)
+        if metadata.alignment != nil, metadata.alignment?.surfaceOffset == nil, !loaded.points.isEmpty, !walls.isEmpty {
+            metadata.alignment = StructureAnalysis.alignment(points: loaded.points, structure: loaded.structure)
+        }
         return Loaded(metadata: metadata,
                       content: SceneContent(points: loaded.points, structure: surfaces, objects: file.all),
-                      packageURL: loaded.packageURL, objects: file)
+                      packageURL: loaded.packageURL, objects: file,
+                      evidence: evidence(points: loaded.points, structure: loaded.structure))
     }
 }
 
@@ -182,7 +213,13 @@ struct ResultView: View {
         .combined
         #endif
     }()
-    @State private var showInfo = false
+    @State private var showInfo: Bool = {
+        #if DEBUG
+        DebugLaunchOptions.showInfoInitially
+        #else
+        false
+        #endif
+    }()
     @State private var showObjects: Bool = {
         #if DEBUG
         DebugLaunchOptions.showObjectsInitially
@@ -284,7 +321,7 @@ struct ResultView: View {
                         }
                     }
                     .sheet(isPresented: $showInfo) {
-                        ScanInfoSheet(metadata: meta, packageURL: url, objects: model.objects)
+                        ScanInfoSheet(metadata: meta, packageURL: url, objects: model.objects, sidecar: model.sidecar())
                             .presentationDetents([.medium, .large])
                     }
                     .sheet(isPresented: $showObjects) {
@@ -360,6 +397,7 @@ private struct ScanInfoSheet: View {
     let metadata: ScanMetadata
     let packageURL: URL
     let objects: [LayeredObject]
+    let sidecar: HouseTwinSidecar?
     @State private var houseTwin: HouseTwinExport.Output?
     @State private var exporting = false
     @State private var exportError: String?
@@ -373,6 +411,20 @@ private struct ScanInfoSheet: View {
                     row("기기", metadata.deviceModel)
                     row("스캔 ID", metadata.id.uuidString)
                     if metadata.isSynthetic { row("데이터", "합성 테스트 데이터 (실제 스캔 아님)") }
+                }
+                if let sidecar {
+                    Section {
+                        if sidecar.unknowns.isEmpty {
+                            Text("없음").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(sidecar.unknowns.enumerated()), id: \.offset) { _, u in
+                            Text(u.message).font(.footnote)
+                        }
+                    } header: {
+                        Text("모르는 값 \(sidecar.unknowns.count)")
+                    } footer: {
+                        Text("스캔으로 알 수 없는 값입니다. 하우스트윈 정보 파일에 함께 넣어, 판정이 애매할 때만 고객에게 묻도록 합니다.")
+                    }
                 }
                 Section("구조 (RoomPlan)") {
                     let s = metadata.structure
@@ -396,12 +448,13 @@ private struct ScanInfoSheet: View {
                     Section {
                         row("판정", a.verdict.title)
                         row("벽 근처 표본", "\(a.nearWallPoints)점 / 벽 \(a.wallCount)개")
-                        if let m = a.medianDistance { row("벽까지 중앙 거리", String(format: "%.1f cm", m * 100)) }
+                        if let s = a.surfaceOffset { row("벽면 위치 차이(벽 길이 가중)", String(format: "%.1f cm", s * 100)) }
+                        if let m = a.medianDistance { row("벽 근처 점 중앙 거리", String(format: "%.1f cm", m * 100)) }
                         row("5cm 이내 비율", String(format: "%.0f%%", a.inlierRatio * 100))
                     } header: {
                         Text("좌표 정렬 검증")
                     } footer: {
-                        Text("LiDAR 포인트와 RoomPlan 벽 평면이 같은 공간에 놓였는지 확인합니다.")
+                        Text("LiDAR로 본 실제 벽면이 RoomPlan 벽 평면과 같은 곳에 있는지로 판정합니다. 벽 앞 장·가전 점은 판정에서 뺍니다.")
                     }
                 }
                 Section("수집 진단") {
@@ -440,8 +493,9 @@ private struct ScanInfoSheet: View {
                 if metadata.structure.walls > 0 {
                     Section {
                         if let out = houseTwin {
-                            ShareLink(item: out.url) {
-                                Label("RoomPlan.usdz 공유", systemImage: "square.and.arrow.up")
+                            ShareLink(items: out.urls) {
+                                Label(out.urls.count > 1 ? "RoomPlan.usdz + 정보 파일 공유" : "RoomPlan.usdz 공유",
+                                      systemImage: "square.and.arrow.up")
                             }
                             Text("물체 \(out.kept)개 포함 · 임시 물체 \(out.removed)개 제외").font(.footnote)
                             if out.keptAppliances > 0 {
@@ -460,7 +514,7 @@ private struct ScanInfoSheet: View {
                     } header: {
                         Text("하우스트윈")
                     } footer: {
-                        Text("UGScan과 같은 RoomPlan USDZ 형식입니다. 임시 물체로 고른 RoomPlan 물체는 빼되 기존 가전은 남기고, 원본 파일은 그대로 둡니다. LiDAR 덩어리는 이 파일에 들어가지 않습니다.")
+                        Text("UGScan과 같은 RoomPlan USDZ 형식입니다. 임시 물체로 고른 RoomPlan 물체는 빼되 기존 가전은 남기고, 원본 파일은 그대로 둡니다. LiDAR 덩어리는 이 파일에 들어가지 않습니다. 정보 파일(RoomScan-housetwin.json)에는 가전 앞면 실측, 벽을 본 구간, 모르는 값이 들어갑니다.")
                     }
                 }
                 Section("로컬 패키지") {
@@ -479,7 +533,7 @@ private struct ScanInfoSheet: View {
         exporting = true
         defer { exporting = false }
         do {
-            houseTwin = try await HouseTwinExport.make(packageURL: packageURL, objects: objects)
+            houseTwin = try await HouseTwinExport.make(packageURL: packageURL, objects: objects, sidecar: sidecar)
             exportError = nil
         } catch {
             exportError = "만들지 못했습니다: \(error.localizedDescription)"
