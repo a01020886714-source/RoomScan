@@ -52,11 +52,14 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
     public var bottomAboveFloor: Float?
     public var topAboveFloor: Float?
     public var pointCount: Int?
+    /// LiDAR로 다시 잰 앞면(가전만). 못 쟀으면 nil
+    public var front: FrontMeasure?
 
     public init(id: String, source: ObjectSource, category: String, confidence: String = "",
                 layer: ObjectLayer, decidedBy: LayerDecision = .rule, reason: String,
                 transform: simd_float4x4, dimensions: SIMD3<Float>,
-                bottomAboveFloor: Float? = nil, topAboveFloor: Float? = nil, pointCount: Int? = nil) {
+                bottomAboveFloor: Float? = nil, topAboveFloor: Float? = nil, pointCount: Int? = nil,
+                front: FrontMeasure? = nil) {
         self.id = id
         self.source = source
         self.category = category
@@ -69,9 +72,13 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         self.bottomAboveFloor = bottomAboveFloor
         self.topAboveFloor = topAboveFloor
         self.pointCount = pointCount
+        self.front = front
     }
 
     public var center: SIMD3<Float> { transform.translation }
+
+    /// 집에 설치된 가전(빌트인일 수 있음). 임시 물체로 바꿔도 하우스트윈에는 기존 가전으로 남긴다.
+    public var isAppliance: Bool { source == .roomPlan && ObjectLayering.applianceCategories.contains(category) }
 
     /// 화면에 보일 이름
     public var displayName: String {
@@ -80,7 +87,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
 
     enum CodingKeys: String, CodingKey {
         case id, source, category, confidence, layer, decidedBy, reason, transform, dimensions
-        case bottomAboveFloor, topAboveFloor, pointCount
+        case bottomAboveFloor, topAboveFloor, pointCount, front
     }
 
     public init(from decoder: any Decoder) throws {
@@ -101,6 +108,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         bottomAboveFloor = try c.decodeIfPresent(Float.self, forKey: .bottomAboveFloor)
         topAboveFloor = try c.decodeIfPresent(Float.self, forKey: .topAboveFloor)
         pointCount = try c.decodeIfPresent(Int.self, forKey: .pointCount)
+        front = try c.decodeIfPresent(FrontMeasure.self, forKey: .front)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -117,6 +125,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         try c.encodeIfPresent(bottomAboveFloor, forKey: .bottomAboveFloor)
         try c.encodeIfPresent(topAboveFloor, forKey: .topAboveFloor)
         try c.encodeIfPresent(pointCount, forKey: .pointCount)
+        try c.encodeIfPresent(front, forKey: .front)
     }
 }
 
@@ -153,6 +162,9 @@ nonisolated public enum ObjectLayering {
     /// 규칙을 바꾸면 올린다. 저장된 규칙 결과는 다시 열 때 새 규칙으로 바뀌고, 사용자가 고른 층은 남는다.
     /// 2: 키 큰 수납장 위에 얹힌 작은 덩어리를 임시 물체로
     public static let rulesVersion = 2
+
+    /// 기존 가전으로 보는 RoomPlan 분류. TV는 옮길 수 있어 넣지 않는다.
+    public static let applianceCategories: Set<String> = ["refrigerator", "oven", "dishwasher", "washerDryer", "stove"]
 
     public struct Rules: Sendable {
         /// 바닥에서 이만큼 안에서 시작하면 바닥에 놓인 것으로 본다

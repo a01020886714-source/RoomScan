@@ -20,9 +20,19 @@ final class ResultModel {
         Dictionary(objects.map { ($0.id, $0.layer) }, uniquingKeysWith: { a, _ in a })
     }
 
-    func objects(in layer: ObjectLayer) -> [LayeredObject] { objects.filter { $0.layer == layer } }
+    /// 층별 물체. 가전을 먼저 보여 준다(하우스트윈에서 바꿀 대상이라 가장 먼저 확인할 물체)
+    func objects(in layer: ObjectLayer) -> [LayeredObject] {
+        let items = objects.filter { $0.layer == layer }
+        return items.filter(\.isAppliance) + items.filter { !$0.isAppliance }
+    }
 
     func object(_ id: String) -> LayeredObject? { objects.first { $0.id == id } }
+
+    /// 지금 층(직접 고른 층 포함)으로 벽 앞 빈 공간을 계산한다. 벽 수 × 물체 수 정도라 메인에서 바로 계산한다.
+    func wallSpace(_ query: WallSpace.Query) -> [WallSpace.WallReport] {
+        guard case .loaded(_, let content, _) = state else { return [] }
+        return WallSpace.analyze(structure: content.structure, objects: objects, floorHeight: floorHeight, query: query)
+    }
 
     func load(id: UUID, store: ScanStore) async {
         // 앞서 닫은 화면의 저장이 끝난 뒤 읽는다 (안 그러면 옛 층을 읽고 다음 저장에서 되돌린다)
@@ -104,8 +114,9 @@ final class ResultModel {
             metadata.notes += notes + ["새 분석(5cm 덩어리 나누기·물체 층)으로 다시 분석했습니다. RoomPlan 원본(room.json·room.usdz)은 그대로입니다."]
             let rules = ObjectLayering.classify(structure: loaded.structure, clusters: a.clusters, floorHeight: a.floorHeight)
             // 덩어리 번호가 바뀌었으므로 RoomPlan 물체에 고른 층만 이어 간다
+            let merged = ObjectLayering.merge(rules: rules, saved: saved.filter { $0.source == .roomPlan })
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
-                                       objects: ObjectLayering.merge(rules: rules, saved: saved.filter { $0.source == .roomPlan }))
+                                       objects: ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight))
             do {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
@@ -125,7 +136,10 @@ final class ResultModel {
             floor = StructureAnalysis.estimatedLevels(points: loaded.points, walls: walls).floor
         }
         let rules = ObjectLayering.classify(structure: loaded.structure, clusters: metadata.clusters, floorHeight: floor)
-        let file = ObjectLayerFile(floorHeight: floor, objects: ObjectLayering.merge(rules: rules, saved: saved))
+        // 가전 앞면은 점에서 매번 다시 잰다(측정 방식이 바뀌면 예전 스캔에도 반영). 바뀌었을 때만 저장된다
+        let merged = ObjectLayering.merge(rules: rules, saved: saved)
+        let file = ObjectLayerFile(floorHeight: floor,
+                                   objects: ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor))
         if canWrite, loaded.objects != file {
             do {
                 metadata = try store.saveObjects(file, for: id)
@@ -169,7 +183,13 @@ struct ResultView: View {
         #endif
     }()
     @State private var showInfo = false
-    @State private var showObjects = false
+    @State private var showObjects: Bool = {
+        #if DEBUG
+        DebugLaunchOptions.showObjectsInitially
+        #else
+        false
+        #endif
+    }()
     @State private var showCeiling = false
     @State private var showTemporary: Bool = {
         #if DEBUG
@@ -179,6 +199,17 @@ struct ResultView: View {
         #endif
     }()
     @State private var selectedObjectID: String?
+    @State private var measuring = false
+    @State private var measurePoints: [SIMD3<Float>] = []
+    @State private var showSpace: Bool = {
+        #if DEBUG
+        DebugLaunchOptions.showSpaceInitially
+        #else
+        false
+        #endif
+    }()
+    @State private var spaceQuery = WallSpace.Query(width: 0.6, depth: 0.6, height: 0.85)
+    @State private var selectedWallID: UUID?
     @Environment(ScanLibrary.self) private var library
 
     var body: some View {
@@ -191,9 +222,15 @@ struct ResultView: View {
             case .loaded(let meta, let content, let url):
                 PointCloudSceneView(content: content, mode: mode, showCeiling: showCeiling,
                                     layers: model.layers, showTemporary: showTemporary,
-                                    onSelect: { selectedObjectID = $0 })
+                                    onSelect: { selectedObjectID = $0 },
+                                    measuring: measuring, measurePoints: measurePoints,
+                                    onMeasure: { p in measurePoints = measurePoints.count >= 2 ? [p] : measurePoints + [p] },
+                                    wallOverlay: wallOverlay)
                     .ignoresSafeArea(edges: .bottom)
                     .overlay(alignment: .top) { legend(meta) }
+                    .overlay(alignment: .bottom) {
+                        if measuring { MeasureReadout(points: measurePoints) { measurePoints = [] } }
+                    }
                     .confirmationDialog(selectedTitle, isPresented: selectionPresented, titleVisibility: .visible,
                                         presenting: selectedObjectID.flatMap(model.object)) { o in
                         ForEach(ObjectLayer.allCases) { layer in
@@ -205,13 +242,28 @@ struct ResultView: View {
                         Text(o.summary)
                     }
                     .safeAreaInset(edge: .bottom) {
-                        Picker("보기", selection: $mode) {
-                            ForEach(DisplayMode.allCases) { Text($0.rawValue).tag($0) }
+                        HStack(spacing: 12) {
+                            Picker("보기", selection: $mode) {
+                                ForEach(DisplayMode.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            Toggle(isOn: $measuring) {
+                                Label("치수", systemImage: "ruler")
+                            }
+                            .toggleStyle(.button)
+                            .labelStyle(.iconOnly)
+                            .disabled(mode == .points || content.structure.isEmpty && content.objects.isEmpty)
+                            .accessibilityLabel("치수 재기")
+                            Button("공간", systemImage: "square.dashed") { showSpace = true }
+                                .labelStyle(.iconOnly)
+                                .disabled(!content.structure.contains { $0.kind == .wall })
+                                .accessibilityLabel("벽 앞 빈 공간 찾기")
                         }
-                        .pickerStyle(.segmented)
                         .padding()
                         .background(.bar)
                     }
+                    .onChange(of: measuring) { _, on in if !on { measurePoints = [] } }
+                    .onChange(of: mode) { _, m in if m == .points { measuring = false } }
                     .toolbar {
                         ToolbarItemGroup(placement: .topBarTrailing) {
                             if content.ceiling.count > 0, mode != .structure {
@@ -232,12 +284,17 @@ struct ResultView: View {
                         }
                     }
                     .sheet(isPresented: $showInfo) {
-                        ScanInfoSheet(metadata: meta, packageURL: url)
+                        ScanInfoSheet(metadata: meta, packageURL: url, objects: model.objects)
                             .presentationDetents([.medium, .large])
                     }
                     .sheet(isPresented: $showObjects) {
                         ObjectLayerSheet(model: model)
                             .presentationDetents([.medium, .large])
+                    }
+                    .sheet(isPresented: $showSpace) {
+                        WallSpaceSheet(model: model, query: $spaceQuery, selectedWallID: $selectedWallID)
+                            .presentationDetents([.fraction(0.45), .large])
+                            .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.45)))
                     }
                     .navigationTitle(meta.name)
             }
@@ -250,6 +307,13 @@ struct ResultView: View {
         } message: {
             Text(model.saveError ?? "")
         }
+    }
+
+    /// 공간 시트가 열려 있을 때만 고른 벽을 3D에 강조한다
+    private var wallOverlay: PointCloudSceneView.WallOverlay? {
+        guard showSpace, let id = selectedWallID,
+              let report = model.wallSpace(spaceQuery).first(where: { $0.id == id }) else { return nil }
+        return .init(report: report, query: spaceQuery)
     }
 
     private var selectionPresented: Binding<Bool> {
@@ -295,6 +359,10 @@ struct AlignmentBadge: View {
 private struct ScanInfoSheet: View {
     let metadata: ScanMetadata
     let packageURL: URL
+    let objects: [LayeredObject]
+    @State private var houseTwin: HouseTwinExport.Output?
+    @State private var exporting = false
+    @State private var exportError: String?
 
     var body: some View {
         NavigationStack {
@@ -369,6 +437,32 @@ private struct ScanInfoSheet: View {
                         ForEach(metadata.notes, id: \.self) { Text($0).font(.footnote) }
                     }
                 }
+                if metadata.structure.walls > 0 {
+                    Section {
+                        if let out = houseTwin {
+                            ShareLink(item: out.url) {
+                                Label("RoomPlan.usdz 공유", systemImage: "square.and.arrow.up")
+                            }
+                            Text("물체 \(out.kept)개 포함 · 임시 물체 \(out.removed)개 제외").font(.footnote)
+                            if out.keptAppliances > 0 {
+                                Text("임시로 고른 기존 가전 \(out.keptAppliances)개는 남겼습니다. 하우스트윈에서 숨기고 새 가전을 넣을 수 있습니다.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Button {
+                                Task { await makeHouseTwin() }
+                            } label: {
+                                Label(exporting ? "만드는 중…" : "하우스트윈용 파일 만들기", systemImage: "shippingbox.and.arrow.backward")
+                            }
+                            .disabled(exporting)
+                        }
+                        if let exportError { Text(exportError).font(.footnote).foregroundStyle(.red) }
+                    } header: {
+                        Text("하우스트윈")
+                    } footer: {
+                        Text("UGScan과 같은 RoomPlan USDZ 형식입니다. 임시 물체로 고른 RoomPlan 물체는 빼되 기존 가전은 남기고, 원본 파일은 그대로 둡니다. LiDAR 덩어리는 이 파일에 들어가지 않습니다.")
+                    }
+                }
                 Section("로컬 패키지") {
                     ForEach(metadata.files, id: \.self) { Text($0).font(.footnote.monospaced()) }
                     ShareLink(items: metadata.files.map { packageURL.appending(path: $0) }) {
@@ -378,6 +472,17 @@ private struct ScanInfoSheet: View {
             }
             .navigationTitle("스캔 정보")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func makeHouseTwin() async {
+        exporting = true
+        defer { exporting = false }
+        do {
+            houseTwin = try await HouseTwinExport.make(packageURL: packageURL, objects: objects)
+            exportError = nil
+        } catch {
+            exportError = "만들지 못했습니다: \(error.localizedDescription)"
         }
     }
 
@@ -405,8 +510,22 @@ extension LayeredObject {
         String(format: "%.2f × %.2f × %.2f m", dimensions.x, dimensions.y, dimensions.z)
     }
 
+    /// LiDAR로 다시 잰 앞면 크기(가전만)
+    var frontText: String? {
+        guard let f = front else { return nil }
+        var s = String(format: "앞면(LiDAR) %.0f × %.0f cm", f.width * 100, f.height * 100)
+        if let b = f.bottomAboveFloor, let t = f.topAboveFloor {
+            s += String(format: " · 바닥에서 %.0f–%.0f cm", b * 100, t * 100)
+        }
+        return s
+    }
+
+    /// 임시로 골랐지만 하우스트윈 파일에는 남는 기존 가전
+    var isKeptAppliance: Bool { layer == .temporary && isAppliance }
+
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
+        if let frontText { lines.append(frontText) }
         if decidedBy == .user { lines.append("직접 고른 층") } else { lines.append(reason) }
         return lines.joined(separator: "\n")
     }
@@ -458,6 +577,13 @@ private struct ObjectLayerRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(object.displayName).font(.subheadline)
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if let front = object.frontText {
+                    Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if object.isKeptAppliance {
+                    Text("기존 가전은 하우스트윈에서 숨기고 바꿀 수 있어요. 하우스트윈 파일에는 남깁니다.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
                 Text(object.decidedBy == .user ? "직접 고른 층" : object.reason)
                     .font(.caption2).foregroundStyle(.secondary)
             }
@@ -471,5 +597,138 @@ private struct ObjectLayerRow: View {
             }
             .accessibilityLabel("\(object.displayName) 층 바꾸기, 지금 \(object.layer.title)")
         }
+    }
+}
+
+/// 길이 표시: 1m 미만은 cm, 그 이상은 m
+func lengthText(_ meters: Float) -> String {
+    meters < 1 ? "\(Int((meters * 100).rounded())) cm" : String(format: "%.2f m", meters)
+}
+
+/// 치수 재기 안내와 결과. 벽·바닥·물체 상자의 면을 누른다(포인트는 면이 없어 잡히지 않음).
+private struct MeasureReadout: View {
+    let points: [SIMD3<Float>]
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            switch points.count {
+            case 0: Text("벽·바닥·물체 상자에서 첫 점을 누르세요")
+            case 1: Text("두 번째 점을 누르세요")
+            default:
+                let m = Measure.distance(points[0], points[1])
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lengthText(m.total)).font(.headline.monospacedDigit())
+                    Text("수평 \(lengthText(m.horizontal)) · 높이 차 \(lengthText(m.vertical))")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Button("지우기", action: onClear).font(.caption)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.bottom, 12)
+    }
+}
+
+/// 물건 크기를 넣으면 벽마다 들어갈 수 있는 곳을 보여 준다. 벽을 고르면 3D에 강조된다.
+private struct WallSpaceSheet: View {
+    let model: ResultModel
+    @Binding var query: WallSpace.Query
+    @Binding var selectedWallID: UUID?
+
+    var body: some View {
+        let reports = model.wallSpace(query)
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 8) {
+                        CentimeterField(title: "가로", value: $query.width)
+                        CentimeterField(title: "깊이", value: $query.depth)
+                        CentimeterField(title: "높이", value: $query.height)
+                    }
+                    Toggle("확인 필요 덩어리도 막힌 곳으로 보기", isOn: $query.reviewBlocks)
+                        .font(.footnote)
+                } header: {
+                    Text("놓을 물건 크기 (cm)")
+                } footer: {
+                    Text("가구·가전과 문은 막힌 곳, 임시 물체는 빈 곳으로 봅니다. 창은 창 아래턱이 물건보다 낮을 때만 막습니다.")
+                }
+                Section {
+                    ForEach(reports) { r in
+                        Button { selectedWallID = r.id } label: {
+                            WallSpaceRow(report: r, selected: r.id == selectedWallID)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("벽 \(reports.count)개 · 들어가는 벽 \(reports.filter { !$0.fits.isEmpty }.count)개")
+                } footer: {
+                    Text("벽을 고르면 3D에 파란 밑줄(벽), 초록 상자(들어가는 곳), 빨간 띠(막힌 곳)로 보입니다. 길이는 RoomPlan 벽 기준이며 몇 cm 오차가 있을 수 있습니다.")
+                }
+            }
+            .navigationTitle("벽 앞 빈 공간")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if selectedWallID == nil || !reports.contains(where: { $0.id == selectedWallID }) {
+                    selectedWallID = (reports.first { !$0.fits.isEmpty } ?? reports.first)?.id
+                }
+            }
+        }
+    }
+}
+
+private struct WallSpaceRow: View {
+    let report: WallSpace.WallReport
+    let selected: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("벽 \(report.number) · 길이 \(lengthText(report.length))").font(.subheadline)
+                if report.fits.isEmpty {
+                    Text("들어갈 곳 없음 · 가장 긴 빈 곳 \(lengthText(report.longestFree))")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(report.fits.enumerated()), id: \.offset) { _, f in
+                        Text("들어감: 왼쪽 끝에서 \(lengthText(f.start))–\(lengthText(f.end)) (\(lengthText(f.length)))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.green)
+                    }
+                }
+                if !report.blocks.isEmpty {
+                    Text("막는 것: " + Self.names(report.blocks))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            Spacer()
+            if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+        }
+        .contentShape(Rectangle())
+    }
+
+    static func names(_ blocks: [WallSpace.Block]) -> String {
+        var seen = Set<String>()
+        return blocks.map(\.name).filter { seen.insert($0).inserted }.joined(separator: ", ")
+    }
+}
+
+/// 미터 값을 cm 정수로 입력받는다
+private struct CentimeterField: View {
+    let title: String
+    @Binding var value: Float
+
+    var body: some View {
+        let cm = Binding<Int>(get: { Int((value * 100).rounded()) },
+                              set: { value = Float(min(max($0, 1), 1000)) / 100 })
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            TextField(title, value: cm, format: .number)
+                .keyboardType(.numberPad)
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) \(cm.wrappedValue) 센티미터")
     }
 }

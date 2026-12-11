@@ -500,8 +500,9 @@ final class ScanCaptureController {
             alignment: hasStructure && !points.isEmpty ? analysis.alignment : nil,
             diagnostics: diag,
             notes: notes)
-        let objects = ObjectLayering.classify(structure: structure, clusters: analysis.clusters,
-                                              floorHeight: analysis.floorHeight)
+        let objects = ApplianceFront.annotate(
+            ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+            points: analysis.points, floorHeight: analysis.floorHeight)
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
                                            capturedRoomJSON: exported.json, extraFiles: exported.extraFiles,
                                            objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects))

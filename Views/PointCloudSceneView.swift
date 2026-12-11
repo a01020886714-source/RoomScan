@@ -86,6 +86,17 @@ struct PointCloudSceneView: UIViewRepresentable {
     var layers: [String: ObjectLayer] = [:]
     var showTemporary = false
     var onSelect: (String) -> Void = { _ in }
+    /// 치수 재기: 켜져 있으면 누른 곳(벽·바닥·물체 표면)의 월드 좌표를 `onMeasure`로 알린다
+    var measuring = false
+    var measurePoints: [SIMD3<Float>] = []
+    var onMeasure: (SIMD3<Float>) -> Void = { _ in }
+    /// 벽 앞 빈 공간 강조
+    var wallOverlay: WallOverlay?
+
+    struct WallOverlay: Equatable {
+        var report: WallSpace.WallReport
+        var query: WallSpace.Query
+    }
 
     final class Coordinator: NSObject {
         var points: SCNNode?
@@ -96,12 +107,37 @@ struct PointCloudSceneView: UIViewRepresentable {
         var appliedLayers: [String: ObjectLayer] = [:]
         var mode: DisplayMode = .combined
         var onSelect: (String) -> Void = { _ in }
+        var measuring = false
+        var onMeasure: (SIMD3<Float>) -> Void = { _ in }
+        var root: SCNNode?
+        var measureNode: SCNNode?
+        var appliedMeasure: [SIMD3<Float>] = []
+        var overlayNode: SCNNode?
+        var appliedOverlay: WallOverlay?
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard mode != .points, let view = recognizer.view as? SCNView else { return }
+            if measuring {
+                measure(at: recognizer.location(in: view), in: view)
+            } else {
+                select(at: recognizer.location(in: view), in: view)
+            }
+        }
+
+        /// 실제 면(삼각형)에 닿은 가장 가까운 점. 포인트 구름은 면이 없어 잴 수 없으므로 뺀다.
+        func measure(at location: CGPoint, in view: SCNView) {
+            let hits = view.hitTest(location, options: [
+                .searchMode: SCNHitTestSearchMode.closest.rawValue,
+                .ignoreHiddenNodes: true,
+                .categoryBitMask: PointCloudSceneView.surfaceCategory | PointCloudSceneView.objectCategory,
+            ])
+            if let hit = hits.first { onMeasure(SIMD3<Float>(hit.worldCoordinates)) }
+        }
 
         /// 물체 상자만 검사한다(벽·바닥은 반투명이라 그 너머 물체를 보고 누르므로 막지 않는다).
         /// 가장 가까운 상자 안에 다른 상자가 들어 있으면(큰 미분류 덩어리 안의 의자 등) 그중 가장 작은 것을 고른다.
-        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            guard mode != .points, let view = recognizer.view as? SCNView else { return }
-            let hits = view.hitTest(recognizer.location(in: view), options: [
+        func select(at location: CGPoint, in view: SCNView) {
+            let hits = view.hitTest(location, options: [
                 .searchMode: SCNHitTestSearchMode.all.rawValue,
                 .ignoreHiddenNodes: true,
                 .boundingBoxOnly: true,
@@ -140,13 +176,16 @@ struct PointCloudSceneView: UIViewRepresentable {
 
         let scene = SCNScene()
         let c = context.coordinator
+        c.root = scene.rootNode
         if content.points.count > 0 {
             let node = SCNNode(geometry: Self.pointGeometry(content.points))
+            node.categoryBitMask = Self.pointCategory
             scene.rootNode.addChildNode(node)
             c.points = node
         }
         if content.ceiling.count > 0 {
             let node = SCNNode(geometry: Self.pointGeometry(content.ceiling))
+            node.categoryBitMask = Self.pointCategory
             scene.rootNode.addChildNode(node)
             c.ceiling = node
         }
@@ -187,11 +226,44 @@ struct PointCloudSceneView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        context.coordinator.onSelect = onSelect
+        let c = context.coordinator
+        c.onSelect = onSelect
+        c.measuring = measuring
+        c.onMeasure = onMeasure
         SCNTransaction.begin()
         SCNTransaction.animationDuration = 0.2
-        apply(mode, to: context.coordinator)
+        apply(mode, to: c)
         SCNTransaction.commit()
+        if c.appliedMeasure != measurePoints {
+            c.measureNode?.removeFromParentNode()
+            c.measureNode = Self.measureNode(measurePoints)
+            if let n = c.measureNode { c.root?.addChildNode(n) }
+            c.appliedMeasure = measurePoints
+        }
+        if c.appliedOverlay != wallOverlay {
+            c.overlayNode?.removeFromParentNode()
+            c.overlayNode = wallOverlay.map(Self.overlayNode)
+            if let n = c.overlayNode { c.root?.addChildNode(n) }
+            // 다른 벽을 고르면 그 벽이 보이도록 카메라를 돌린다 (크기만 바꾼 경우는 그대로)
+            if let r = wallOverlay?.report, r.id != c.appliedOverlay?.report.id { Self.focus(view, on: r) }
+            c.appliedOverlay = wallOverlay
+        }
+    }
+
+    /// 벽 가운데를 방 안쪽 높은 곳에서 비스듬히 내려다본다(사이 가구에 덜 가린다).
+    /// 아래쪽은 시트가 덮으므로 벽보다 조금 아래를 겨눠 벽이 화면 위쪽에 오게 한다.
+    static func focus(_ view: SCNView, on r: WallSpace.WallReport) {
+        guard let camera = view.pointOfView else { return }
+        let target = r.world(u: r.length * 0.5, v: 0.3, y: 0.4)
+        let distance = max(r.length * 1.1, 2.5)
+        let eye = target + r.inward * distance + SIMD3(0, distance * 1.2, 0)
+        let aim = target - SIMD3(0, distance * 0.45, 0)
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0.5
+        camera.simdPosition = eye
+        camera.simdLook(at: aim, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
+        SCNTransaction.commit()
+        view.defaultCameraController.target = SCNVector3(target)
     }
 
     private func apply(_ mode: DisplayMode, to c: Coordinator) {
@@ -277,12 +349,81 @@ struct PointCloudSceneView: UIViewRepresentable {
             box.materials = [material(color(for: s))]
             let node = SCNNode(geometry: box)
             node.simdTransform = s.transform
+            node.categoryBitMask = surfaceCategory
             group.addChildNode(node)
         }
         return group
     }
 
     static let objectCategory = 1 << 1
+    static let pointCategory = 1 << 2
+    static let surfaceCategory = 1 << 3
+
+    /// 누른 점(흰 구)과 두 점 사이 선. 다른 물체에 가려도 보이게 깊이 검사를 끈다.
+    static func measureNode(_ points: [SIMD3<Float>]) -> SCNNode? {
+        guard !points.isEmpty else { return nil }
+        let group = SCNNode()
+        let m = SCNMaterial()
+        m.diffuse.contents = UIColor.white
+        m.lightingModel = .constant
+        m.readsFromDepthBuffer = false
+        for p in points {
+            let s = SCNSphere(radius: 0.025)
+            s.materials = [m]
+            let n = SCNNode(geometry: s)
+            n.simdPosition = p
+            n.renderingOrder = 10
+            group.addChildNode(n)
+        }
+        if points.count == 2 {
+            let a = points[0], b = points[1]
+            let length = simd_length(b - a)
+            if length > 0.001 {
+                let cylinder = SCNCylinder(radius: 0.008, height: CGFloat(length))
+                cylinder.materials = [m]
+                let n = SCNNode(geometry: cylinder)
+                n.simdPosition = (a + b) * 0.5
+                n.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: (b - a) / length)
+                n.renderingOrder = 10
+                group.addChildNode(n)
+            }
+        }
+        return group
+    }
+
+    /// 고른 벽: 파란 밑줄, 들어가는 곳은 요청 크기의 초록 상자, 막힌 곳은 바닥의 빨간 띠
+    static func overlayNode(_ overlay: WallOverlay) -> SCNNode {
+        let r = overlay.report, q = overlay.query
+        let group = SCNNode()
+        let yaw = atan2(-r.direction.z, r.direction.x)
+        func add(from start: Float, to end: Float, depth: Float, height: Float, v: Float, y: Float,
+                 color: UIColor, transparency: CGFloat) {
+            let length = end - start
+            guard length > 0.005 else { return }
+            let box = SCNBox(width: CGFloat(length), height: CGFloat(height), length: CGFloat(depth), chamferRadius: 0)
+            let m = SCNMaterial()
+            m.diffuse.contents = color
+            m.lightingModel = .constant
+            m.transparency = transparency
+            m.isDoubleSided = true
+            box.materials = [m]
+            let n = SCNNode(geometry: box)
+            n.simdPosition = r.world(u: (start + end) * 0.5, v: v, y: y)
+            n.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3(0, 1, 0))
+            n.renderingOrder = 5
+            group.addChildNode(n)
+        }
+        add(from: 0, to: r.length, depth: 0.04, height: 0.04, v: 0.02, y: 0.02, color: .systemBlue, transparency: 1)
+        for b in r.blocks {
+            add(from: b.start, to: b.end, depth: q.depth, height: 0.02, v: q.depth * 0.5, y: 0.01,
+                color: .systemRed, transparency: 0.6)
+        }
+        for f in r.fits {
+            add(from: f.start, to: f.end, depth: q.depth, height: q.height, v: q.depth * 0.5, y: q.height * 0.5,
+                color: .systemGreen, transparency: 0.35)
+        }
+        return group
+    }
 
     /// 노드 상자의 월드 축 정렬 경계 (회전된 RoomPlan 물체 포함)
     static func worldBox(_ node: SCNNode) -> AxisAlignedBox? {
