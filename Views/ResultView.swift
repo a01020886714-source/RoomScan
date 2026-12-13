@@ -596,7 +596,7 @@ extension LayeredObject {
         guard let b = bay else { return nil }
         var s = String(format: "자리 깊이 %.0f cm", b.depth * 100)
         if b.maxDepth - b.minDepth >= 0.01 { s += String(format: " (양 끝 %.0f–%.0f)", b.minDepth * 100, b.maxDepth * 100) }
-        s += b.backFrom == .lidarWall ? " · 벽 실측" : " · 벽 추정"
+        s += b.backFrom == .lidarWall ? " · 벽 실측" : " · 벽 가려짐(참고용)"
         return s
     }
 

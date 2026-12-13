@@ -8,6 +8,8 @@ import simd
 ///   RoomPlan 벽 평면(`roomPlanWall`, 추정).
 /// - 앞면이 벽과 나란하지 않으면(`tiltDegrees`) 가전 가로 양 끝에서 깊이가 다르다(`minDepth`…`maxDepth`).
 ///   빌트인 장은 벽과 나란히 놓이므로, 벽이 추정일 때 기울기는 대개 추정 벽이 틀어진 만큼이다.
+/// - 가려진 벽의 RoomPlan 추정은 크게 틀릴 수 있다. 실제 스캔(2009년 LG 양문형, 깊이 86.3cm)에서 앞면→추정 벽이
+///   62cm로 나와 추정 벽이 24cm 넘게 앞에 있었다. `roomPlanWall`이면 참고용으로만 쓴다.
 /// - 장 몸통 뒤판 두께는 모른다. 장 안쪽 실제 깊이는 이보다 1~2cm 작을 수 있다.
 nonisolated public struct BayDepth: Codable, Sendable, Equatable {
     public enum FrontSource: String, Codable, Sendable {

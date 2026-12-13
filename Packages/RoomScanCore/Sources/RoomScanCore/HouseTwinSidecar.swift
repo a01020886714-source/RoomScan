@@ -72,7 +72,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var tiltDegrees: Float
         /// `surround` 둘레 장 앞면 · `applianceFront` 가전 앞면
         public var frontFrom: BayDepth.FrontSource
-        /// `lidarWall` 벽면을 LiDAR로 봄 · `roomPlanWall` 가려서 RoomPlan 벽(추정)
+        /// `lidarWall` 벽면을 LiDAR로 봄 · `roomPlanWall` 가려서 RoomPlan 벽(추정, 참고용: 20cm 넘게 틀릴 수 있어 판정에 쓰지 않는다)
         public var backFrom: BayDepth.BackSource
         public var wallNumber: Int
 
@@ -311,7 +311,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             ? String(format: ", 양 끝 %.0f–%.0fcm", bay.minDepth * 100, bay.maxDepth * 100) : ""
         let back = bay.backFrom == .lidarWall
             ? "뒤 벽면은 LiDAR로 봤습니다."
-            : "뒤 벽은 가려져 RoomPlan 추정입니다."
+            : "뒤 벽은 가려져 RoomPlan 추정이라 참고용입니다(실제 스캔에서 20cm 넘게 틀린 적 있음). 판정에 쓰지 마세요."
         return head + String(format: " 자리 깊이(%@→벽 %d)는 %.0fcm%@입니다. %@", front, bay.wallNumber,
                              bay.depth * 100, range, back)
     }
