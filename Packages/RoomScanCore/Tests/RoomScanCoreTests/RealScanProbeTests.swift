@@ -95,6 +95,21 @@ struct RealScanProbeTests {
                     print(line)
                 }
             }
+            // 물체 인식: 저장된 탐지로 다시 붙여 물체마다 이름·층·가전 후보를 본다
+            if !loaded.detections.isEmpty {
+                // 결과 화면처럼 규칙으로 다시 나눈 뒤(예전 버전이 정한 층을 지움) 사용자 선택만 잇는다
+                let rules = ObjectLayering.classify(structure: loaded.structure, clusters: meta.clusters, floorHeight: file.floorHeight)
+                let merged = ObjectLayering.merge(rules: rules, saved: file.all)
+                let seen = ObjectEvidence.annotate(merged, text: loaded.textSightings, detections: loaded.detections,
+                                                   points: loaded.points, floorHeight: file.floorHeight)
+                for o in seen where o.detected != nil || o.applianceHint != nil {
+                    let d = o.detected
+                    print("[detect]", meta.id.uuidString.prefix(8), o.source.rawValue, o.category, o.layer.rawValue,
+                          String(format: "%.2f×%.2f×%.2f", o.dimensions.x, o.dimensions.y, o.dimensions.z),
+                          d.map { "\($0.label) \($0.count)/\($0.total)\($0.isConfirmed ? " 확정" : "")" } ?? "-",
+                          o.applianceHint.map { "후보 \($0.strength.rawValue) \($0.reasons.map(\.rawValue))" } ?? "")
+                }
+            }
             // 가전 후보: 실제 가전을 수납장으로 바꿔 두고 규칙이 다시 찾는지 본다(RoomPlan이 빌트인을 수납장으로 본 경우 흉내)
             let text = loaded.textSightings
             for target in file.all where target.isAppliance && ApplianceFront.frontCategories.contains(target.category) {

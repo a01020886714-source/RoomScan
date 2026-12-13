@@ -58,7 +58,7 @@ nonisolated struct DetectFrameInput: @unchecked Sendable {
 /// 저장하지도 않는다. 사람·동물 등 표(`ObjectDetection.labels`)에 없는 이름은 여기서 버린다.
 ///
 /// 모델: Apple이 Core ML로 배포하는 YOLOv3(Int8, COCO 80종, 중복 상자 합치기 포함). 앱에 모델 파일이 없으면
-/// 탐지만 건너뛰고 스캔은 그대로 한다(`isAvailable`).
+/// 탐지만 건너뛰고 스캔은 그대로 한다(`load()`).
 nonisolated enum ObjectReader {
     struct Output: Sendable {
         var sightings: [ObjectSighting]
@@ -69,8 +69,10 @@ nonisolated enum ObjectReader {
     /// 탐지 신뢰도가 이보다 낮으면 버린다
     static let minConfidence: Float = 0.35
 
-    /// iOS 18 이상이고 앱에 모델이 들어 있을 때만 탐지한다(iOS 17에서는 건너뛴다)
-    static var isAvailable: Bool {
+    /// 모델을 메인 밖에서 불러 둔다. iOS 18 이상이고 앱에 모델이 들어 있을 때만 true(iOS 17에서는 건너뛴다).
+    /// 처음 부를 때 62MB를 읽고 컴파일된 모델을 올리므로 메인에서 부르지 않는다
+    @concurrent
+    static func load() async -> Bool {
         if #available(iOS 18.0, *) { Loaded.model != nil } else { false }
     }
 

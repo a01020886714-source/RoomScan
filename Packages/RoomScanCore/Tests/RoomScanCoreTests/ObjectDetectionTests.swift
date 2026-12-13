@@ -60,6 +60,27 @@ struct ObjectDetectionTests {
         #expect(out[1].layer == table.layer && out[1].category == "table" && out[1].detected?.koreanName == "식탁·테이블")
     }
 
+    @Test("실측 C360B6A7: 빌트인 오븐 15cm 아래 수납장에 떨어진 오븐 탐지는 오븐 상자로 간다(수납장을 가전 후보로 잘못 보지 않게)")
+    func sameKindBoxWins() {
+        // 오븐 상자(바닥 위 0.85–1.37m)와 바로 아래 수납장(0–0.85m)
+        let oven = helper.object("oven", center: SIMD3(0, 1.11, 0), size: SIMD3(0.63, 0.52, 0.6))
+        let below = helper.object("storage", center: SIMD3(0, 0.425, 0), size: SIMD3(0.7, 0.85, 0.63))
+        let s = (0..<6).map { _ in seen("oven", at: SIMD3(0, 0.69, 0.28)) } + [seen("oven", at: SIMD3(0, 1.1, 0.3))]
+        let out = ObjectEvidence.annotate([oven, below], text: [], detections: s, points: [], floorHeight: 0)
+        #expect(out[0].detected?.count == 7)
+        #expect(out[1].detected == nil && out[1].applianceHint == nil)
+    }
+
+    @Test("덩어리 크기가 그 물건일 수 없으면 층을 바꾸지 않는다(컵 놓인 2.6m 덩어리, 냉장고 옆 24cm 틈)")
+    func sizeMustFit() {
+        let shelf = lidar(1, center: SIMD3(0, 1.2, 0), size: SIMD3(2.59, 0.56, 1.17))
+        let slit = lidar(2, center: SIMD3(3, 1.0, 0), size: SIMD3(0.24, 2.12, 0.44))
+        let s = (0..<4).map { _ in seen("cup", at: SIMD3(0, 1.2, 0)) } + (0..<3).map { _ in seen("refrigerator", at: SIMD3(3, 1.0, 0)) }
+        let out = ObjectDetection.annotate([shelf, slit], sightings: s)
+        #expect(out[0].layer == .review && out[0].detected?.label == "cup")
+        #expect(out[1].layer == .review && out[1].detected?.label == "refrigerator")
+    }
+
     @Test("수납장을 탐지기가 오븐으로 여러 번 보면 가전 후보(글자 없어도 보통, 어두운 앞면까지 있으면 높음)")
     func detectorMakesCandidate() throws {
         let (cabinet, pts) = ApplianceCandidateTests().tallCabinetWithOven()

@@ -86,6 +86,9 @@ final class ScanCaptureController {
     @ObservationIgnored private var textLatency = LatencyRecorder()
     @ObservationIgnored private var detections: [ObjectSighting] = []
     @ObservationIgnored private var detectInFlight = false
+    /// 모델(62MB)은 스캔 시작 때 메인 밖에서 불러 둔다. 다 불러오기 전에는 탐지하지 않는다
+    /// (실측: 처음 쓸 때 메인에서 불러 화면이 3.3초 멈췄다)
+    @ObservationIgnored private var detectorReady = false
     @ObservationIgnored private var lastDetectAttempt: TimeInterval = 0
     @ObservationIgnored private var detectReads = 0
     @ObservationIgnored private var detectLatency = LatencyRecorder()
@@ -142,6 +145,10 @@ final class ScanCaptureController {
         diag.logGuidance(.start, at: 0)
         phase = .running
         startSampling()
+        Task { [weak self] in
+            let ready = await ObjectReader.load()
+            self?.detectorReady = ready
+        }
     }
 
     func cancel() {
@@ -351,7 +358,7 @@ final class ScanCaptureController {
     /// 물체 탐지(기기 안 Core ML). 글자 읽기와 같은 조건이고, 글자 읽기가 돌고 있으면 다음 틱으로 미뤄
     /// 무거운 영상 작업이 한 번에 하나만 돌게 한다.
     private func considerDetect(_ frame: ARFrame, tracking: TrackingSignal, now: TimeInterval, elapsed: TimeInterval) {
-        guard ObjectReader.isAvailable, !detectInFlight, !textInFlight, tracking == .normal,
+        guard detectorReady, !detectInFlight, !textInFlight, tracking == .normal,
               now - lastDetectAttempt >= Self.detectInterval, now - lastTextAttempt >= Self.textReadInterval / 2,
               pendingJobs < Self.maxPendingJobs, detections.count < Self.maxDetections else { return }
         lastDetectAttempt = now
@@ -581,7 +588,7 @@ final class ScanCaptureController {
         diag.textReadMs = textLatency.summary()
         diag.textSightingsRead = textSightings.count
         diag.textSightingsKept = text.count
-        diag.detectorLoaded = ObjectReader.isAvailable
+        diag.detectorLoaded = detectorReady
         diag.detectReads = detectReads
         diag.detectMs = detectLatency.summary()
         diag.detectSightings = detections.count

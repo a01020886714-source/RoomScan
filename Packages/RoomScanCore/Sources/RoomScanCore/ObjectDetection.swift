@@ -68,35 +68,54 @@ nonisolated public enum ObjectDetection {
         public var korean: String
         /// 같은 뜻의 RoomPlan 분류(있으면)
         public var roomPlan: String?
+        /// 그 물건으로 볼 수 있는 덩어리 크기: 가장 긴 변(m)
+        public var extent: ClosedRange<Float>
+        /// 바닥 방향 두 변 중 긴 변의 최소(m). 냉장고 옆 좁은 틈·패널을 냉장고로 보지 않게
+        public var minWidth: Float = 0
+        /// 이 이름을 먼저 붙일 RoomPlan 분류(같은 물건 상자가 옆 상자보다 우선)
+        public var owners: [String] { roomPlan.map { $0 == "oven" ? ["oven", "stove"] : [$0] } ?? [] }
+
+        public init(kind: Kind, korean: String, roomPlan: String?, extent: ClosedRange<Float>, minWidth: Float = 0) {
+            self.kind = kind
+            self.korean = korean
+            self.roomPlan = roomPlan
+            self.extent = extent
+            self.minWidth = minWidth
+        }
+
+        /// 덩어리 크기가 이 물건일 수 있는지
+        public func fits(_ dimensions: SIMD3<Float>) -> Bool {
+            extent.contains(dimensions.max()) && Swift.max(dimensions.x, dimensions.z) >= minWidth
+        }
     }
 
     /// 탐지기(COCO 80종) 이름 중 집 물건만. 표에 없는 이름(사람·동물·차 …)은 저장하지 않는다
     public static let labels: [String: Entry] = [
-        "refrigerator": Entry(kind: .appliance, korean: "냉장고", roomPlan: "refrigerator"),
-        "oven": Entry(kind: .appliance, korean: "오븐", roomPlan: "oven"),
-        "microwave": Entry(kind: .appliance, korean: "전자레인지", roomPlan: nil),
-        "toaster": Entry(kind: .appliance, korean: "토스터", roomPlan: nil),
-        "tvmonitor": Entry(kind: .appliance, korean: "TV·모니터", roomPlan: "television"),
-        "sink": Entry(kind: .fixture, korean: "싱크대", roomPlan: "sink"),
-        "toilet": Entry(kind: .fixture, korean: "변기", roomPlan: "toilet"),
-        "chair": Entry(kind: .furniture, korean: "의자", roomPlan: "chair"),
-        "sofa": Entry(kind: .furniture, korean: "소파", roomPlan: "sofa"),
-        "bed": Entry(kind: .furniture, korean: "침대", roomPlan: "bed"),
-        "diningtable": Entry(kind: .furniture, korean: "식탁·테이블", roomPlan: "table"),
-        "bench": Entry(kind: .furniture, korean: "벤치", roomPlan: nil),
-        "suitcase": Entry(kind: .temporary, korean: "여행가방", roomPlan: nil),
-        "backpack": Entry(kind: .temporary, korean: "배낭", roomPlan: nil),
-        "handbag": Entry(kind: .temporary, korean: "가방", roomPlan: nil),
-        "pottedplant": Entry(kind: .temporary, korean: "화분", roomPlan: nil),
-        "laptop": Entry(kind: .temporary, korean: "노트북", roomPlan: nil),
-        "bottle": Entry(kind: .temporary, korean: "병", roomPlan: nil),
-        "cup": Entry(kind: .temporary, korean: "컵", roomPlan: nil),
-        "bowl": Entry(kind: .temporary, korean: "그릇", roomPlan: nil),
-        "book": Entry(kind: .temporary, korean: "책", roomPlan: nil),
-        "vase": Entry(kind: .temporary, korean: "꽃병", roomPlan: nil),
-        "clock": Entry(kind: .temporary, korean: "시계", roomPlan: nil),
-        "umbrella": Entry(kind: .temporary, korean: "우산", roomPlan: nil),
-        "keyboard": Entry(kind: .temporary, korean: "키보드", roomPlan: nil),
+        "refrigerator": Entry(kind: .appliance, korean: "냉장고", roomPlan: "refrigerator", extent: 1.0...2.3, minWidth: 0.45),
+        "oven": Entry(kind: .appliance, korean: "오븐", roomPlan: "oven", extent: 0.35...1.0, minWidth: 0.35),
+        "microwave": Entry(kind: .appliance, korean: "전자레인지", roomPlan: nil, extent: 0.3...0.75),
+        "toaster": Entry(kind: .appliance, korean: "토스터", roomPlan: nil, extent: 0.15...0.5),
+        "tvmonitor": Entry(kind: .appliance, korean: "TV·모니터", roomPlan: "television", extent: 0.3...2.2),
+        "sink": Entry(kind: .fixture, korean: "싱크대", roomPlan: "sink", extent: 0.3...3.0),
+        "toilet": Entry(kind: .fixture, korean: "변기", roomPlan: "toilet", extent: 0.4...0.95),
+        "chair": Entry(kind: .furniture, korean: "의자", roomPlan: "chair", extent: 0.6...1.3),
+        "sofa": Entry(kind: .furniture, korean: "소파", roomPlan: "sofa", extent: 1.0...3.5),
+        "bed": Entry(kind: .furniture, korean: "침대", roomPlan: "bed", extent: 1.8...2.5),
+        "diningtable": Entry(kind: .furniture, korean: "식탁·테이블", roomPlan: "table", extent: 0.6...2.8),
+        "bench": Entry(kind: .furniture, korean: "벤치", roomPlan: nil, extent: 0.8...2.2),
+        "suitcase": Entry(kind: .temporary, korean: "여행가방", roomPlan: nil, extent: 0.3...1.0),
+        "backpack": Entry(kind: .temporary, korean: "배낭", roomPlan: nil, extent: 0.2...0.8),
+        "handbag": Entry(kind: .temporary, korean: "가방", roomPlan: nil, extent: 0.15...0.8),
+        "pottedplant": Entry(kind: .temporary, korean: "화분", roomPlan: nil, extent: 0.1...2.0),
+        "laptop": Entry(kind: .temporary, korean: "노트북", roomPlan: nil, extent: 0.15...0.6),
+        "bottle": Entry(kind: .temporary, korean: "병", roomPlan: nil, extent: 0.05...0.5),
+        "cup": Entry(kind: .temporary, korean: "컵", roomPlan: nil, extent: 0.05...0.4),
+        "bowl": Entry(kind: .temporary, korean: "그릇", roomPlan: nil, extent: 0.05...0.5),
+        "book": Entry(kind: .temporary, korean: "책", roomPlan: nil, extent: 0.1...0.5),
+        "vase": Entry(kind: .temporary, korean: "꽃병", roomPlan: nil, extent: 0.1...0.8),
+        "clock": Entry(kind: .temporary, korean: "시계", roomPlan: nil, extent: 0.1...0.6),
+        "umbrella": Entry(kind: .temporary, korean: "우산", roomPlan: nil, extent: 0.2...1.2),
+        "keyboard": Entry(kind: .temporary, korean: "키보드", roomPlan: nil, extent: 0.2...0.6),
     ]
 
     /// 믿으려면 같은 이름으로 이만큼 이상 보고
@@ -105,6 +124,8 @@ nonisolated public enum ObjectDetection {
     public static let minShare: Float = 0.6
     /// 상자 바깥 여유(m)
     public static let margin: Float = 0.10
+    /// 같은 물건 상자에 먼저 붙일 때 여유(m)
+    public static let sameMargin: Float = 0.30
 
     /// 표에 있는 이름만 남긴다(저장 전)
     public static func keepHousehold(_ sightings: [ObjectSighting]) -> [ObjectSighting] {
@@ -115,8 +136,14 @@ nonisolated public enum ObjectDetection {
     /// RoomPlan 물체의 분류·층과 사용자가 고른 층은 바꾸지 않는다(근거로만 붙인다).
     public static func annotate(_ objects: [LayeredObject], sightings: [ObjectSighting]) -> [LayeredObject] {
         var byOwner: [String: [ObjectSighting]] = [:]
-        for s in sightings where labels[s.label] != nil {
-            guard let i = ProductText.owner(of: s.position, in: objects, margin: margin) else { continue }
+        for s in sightings {
+            guard let entry = labels[s.label] else { continue }
+            // 같은 물건 상자(오븐이면 오븐·레인지 상자)가 가까이 있으면 그 상자에 붙인다. 탐지 상자 가운데 깊이는
+            // 물건 가장자리 아래 장에 맞기도 한다(실측: 빌트인 오븐 탐지 6번이 오븐 15cm 아래 수납장에 떨어짐)
+            let same = objects.indices.filter { objects[$0].source == .roomPlan && entry.owners.contains(objects[$0].category) }
+            let i = ProductText.owner(of: s.position, in: same.map { objects[$0] }, margin: sameMargin).map { same[$0] }
+                ?? ProductText.owner(of: s.position, in: objects, margin: margin)
+            guard let i else { continue }
             byOwner[objects[i].id, default: []].append(s)
         }
         return objects.map { o in
@@ -130,7 +157,9 @@ nonisolated public enum ObjectDetection {
             let d = DetectedLabel(label: best.key, count: best.value.count, total: list.count,
                                   confidence: best.value.map(\.confidence).max() ?? 0)
             u.detected = d
-            if o.source == .lidar, o.layer == .review, o.decidedBy == .rule, d.isConfirmed, let kind = d.kind {
+            // 덩어리 크기가 그 물건일 수 있을 때만 층을 정한다(컵 몇 개 보인 2.6m 덩어리를 치울 물건으로 빼지 않게)
+            if o.source == .lidar, o.layer == .review, o.decidedBy == .rule, d.isConfirmed, let kind = d.kind,
+               labels[d.label]?.fits(o.dimensions) == true {
                 u.layer = kind == .temporary ? .temporary : .fixed
                 u.reason = "물체 인식: \(d.koreanName) \(d.count)회(\(kind == .temporary ? "치울 수 있는 물건" : "공간을 차지하는 물건"))"
             }
