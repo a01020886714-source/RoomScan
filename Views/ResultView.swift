@@ -600,6 +600,23 @@ extension LayeredObject {
         return s
     }
 
+    /// 장 입구. 예: "장 입구 가로 102 · 높이 185 cm · 장보다 11 cm 튀어나옴"
+    var openingText: String? {
+        guard let o = opening else { return nil }
+        var parts: [String] = []
+        if let w = o.width { parts.append(String(format: "가로 %.0f", w * 100)) }
+        if let h = o.height { parts.append(String(format: "높이 %.0f", h * 100)) }
+        var s = parts.isEmpty ? "장 입구" : "장 입구 " + parts.joined(separator: " · ") + " cm"
+        if let p = o.protrusion {
+            s += abs(p) < 0.01 ? " · 장과 같은 면"
+                : String(format: p > 0 ? " · 장보다 %.0f cm 튀어나옴" : " · 장보다 %.0f cm 들어감", abs(p) * 100)
+        }
+        let gaps = o.faces.filter { $0.gap >= 0.01 }
+            .map { String(format: "%@ %.0f", $0.side.koreanName, $0.gap * 100) }
+        if !gaps.isEmpty { s += " · 틈 " + gaps.joined(separator: ", ") + " cm" }
+        return s
+    }
+
     /// 스캔 중 읽은 제품 글자(가전만). 예: "읽은 글자: LG · DIOS · M873GBB031(3회)"
     var readTextLine: String? {
         guard let r = readText else { return nil }
@@ -614,6 +631,7 @@ extension LayeredObject {
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
         if let frontText { lines.append(frontText) }
+        if let openingText { lines.append(openingText) }
         if let bayText { lines.append(bayText) }
         if let readTextLine { lines.append(readTextLine) }
         if decidedBy == .user { lines.append("직접 고른 층") } else { lines.append(reason) }
@@ -669,6 +687,9 @@ private struct ObjectLayerRow: View {
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
                     Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let opening = object.openingText {
+                    Text(opening).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if let bay = object.bayText {
                     Text(bay).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

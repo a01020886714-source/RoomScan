@@ -26,6 +26,16 @@ struct RealScanProbeTests {
                                    b.depth * 100, b.minDepth * 100, b.maxDepth * 100, b.tiltDegrees,
                                    b.frontFrom.rawValue, b.backFrom.rawValue, b.wallNumber, b.frontPoints, b.wallPoints)
                 }
+                if let op = o.opening {
+                    line += "\n   opening"
+                    for f in op.faces {
+                        line += String(format: " %@: setback %.1f gap %.1f (n%d)", f.side.rawValue, f.setback * 100, f.gap * 100, f.points)
+                    }
+                    line += String(format: " | width %@ height %@ protrusion %@",
+                                   op.width.map { String(format: "%.1f", $0 * 100) } ?? "-",
+                                   op.height.map { String(format: "%.1f", $0 * 100) } ?? "-",
+                                   op.protrusion.map { String(format: "%.1f", $0 * 100) } ?? "-")
+                }
                 print("[probe]", line)
             }
         }

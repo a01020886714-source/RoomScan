@@ -2,6 +2,7 @@ import Foundation
 import simd
 
 /// 가전이 들어 있는 자리의 깊이: 앞면(둘레 장 앞면, 없으면 가전 앞면)에서 뒤 벽면까지.
+/// 둘레 장 앞면은 `ApplianceOpening`에서 찾는다(가전이 장보다 튀어나와 있어도 장 앞면 기준).
 ///
 /// 빌트인 가전은 앞면만 보여 제품 깊이를 잴 수 없다. 대신 자리 깊이는 교체 판정(설치 공간 깊이)에 바로 쓸 수 있다.
 /// - 뒤 벽면: 가전 양옆 가까이에서 LiDAR로 벽면이 보이면 그 위치(`lidarWall`), 장·가전에 가려 안 보이면
@@ -63,14 +64,8 @@ nonisolated public enum ApplianceBay {
         public var maxWallAngle: Float = 20
         /// 앞면에서 RoomPlan 벽까지 이 범위여야 뒤 벽으로 본다(m)
         public var wallDistance: ClosedRange<Float> = 0.15...1.2
-        /// 앞면 평면 두께(±m). 앞면이 벽과 몇 도 틀어져도 둘레 장이 들어오게 넉넉히 둔다
+        /// 가전 앞면 평면 두께(±m). 앞면이 벽과 몇 도 틀어져도 들어오게 넉넉히 둔다
         public var frontBand: Float = 0.06
-        /// 둘레 장: 가전 앞면 테두리에서 이만큼 떨어진 곳부터(m)
-        public var surroundGap: Float = 0.03
-        /// 둘레 장: 가전 앞면 테두리에서 이만큼까지(m)
-        public var surroundReach: Float = 0.20
-        /// 둘레 장 점이 이보다 적으면 가전 앞면을 쓴다
-        public var minSurroundPoints = 80
         public var minFrontPoints = 80
         /// 뒤 벽면: 가전 양옆으로 이만큼까지 벽면 점을 찾는다(m)
         public var wallReach: Float = 0.6
@@ -86,16 +81,18 @@ nonisolated public enum ApplianceBay {
         public init() {}
     }
 
-    /// 앞면을 잰 가전에만 자리 깊이를 붙인다. 점이나 벽이 없으면 그대로 돌려준다.
+    /// 앞면을 잰 가전에 장 입구(`opening`)와 자리 깊이(`bay`)를 붙인다. 점이 없으면 그대로 돌려준다.
     public static func annotate(_ objects: [LayeredObject], points: [ScanPoint], structure: [StructurePrimitive],
                                 floorHeight: Float?, options: Options = Options()) -> [LayeredObject] {
+        guard !points.isEmpty, objects.contains(where: { $0.front != nil }) else { return objects }
         let walls = numberedWalls(structure)
-        guard !points.isEmpty, !walls.isEmpty, objects.contains(where: { $0.front != nil }) else { return objects }
         let boxes = structure.filter { $0.kind == .object }.map { ($0.transform.inverse, $0.dimensions * 0.5 + options.objectMargin) }
         return objects.map { o in
             guard o.isAppliance, o.front != nil else { return o }
             var u = o
-            u.bay = measure(o, points: points, walls: walls, boxes: boxes, floorHeight: floorHeight, options: options)
+            u.opening = ApplianceOpening.measure(o, points: points, floorHeight: floorHeight)
+            u.bay = walls.isEmpty ? nil
+                : measure(u, points: points, walls: walls, boxes: boxes, floorHeight: floorHeight, options: options)
             return u
         }
     }
@@ -111,9 +108,10 @@ nonisolated public enum ApplianceBay {
                         boxes: [(simd_float4x4, SIMD3<Float>)], floorHeight: Float?, options o: Options) -> BayDepth? {
         guard let f = object.front else { return nil }
         let t = object.transform
-        guard let ex = horizontal(SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z)),
+        guard var ex = horizontal(SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z)),
               var fz = horizontal(SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z)) else { return nil }
-        if f.plane < 0 { fz = -fz }
+        // 장 입구와 같게: 앞에 서서 볼 때 오른쪽이 +ex
+        if f.plane < 0 { fz = -fz; ex = -ex }
         let fc4 = t * SIMD4(f.center.x, f.center.y, f.plane, 1)
         let fc = SIMD3(fc4.x, fc4.y, fc4.z)
 
@@ -143,7 +141,6 @@ nonisolated public enum ApplianceBay {
         let floorY = floorHeight ?? wallBottom
 
         var wallD: [Float] = []
-        var surround: [(s: Float, d: Float)] = []
         var face: [(s: Float, d: Float)] = []
         for p in points {
             let r = p.position - wc
@@ -160,21 +157,21 @@ nonisolated public enum ApplianceBay {
             let lz = simd_dot(q, fz)
             guard abs(lz) <= o.frontBand, p.position.y >= floorY + o.edgeMargin / 2 else { continue }
             let lx = abs(simd_dot(q, ex)), ly = abs(q.y)
-            if lx < hw - o.surroundGap, ly < hh - o.surroundGap {
-                face.append((s, d))
-            } else if (lx > hw + o.surroundGap || ly > hh + o.surroundGap),
-                      lx <= hw + o.surroundReach, ly <= hh + o.surroundReach {
-                surround.append((s, d))
-            }
+            if lx < hw - 0.03, ly < hh - 0.03 { face.append((s, d)) }
         }
-        let front: [(s: Float, d: Float)]
-        let frontFrom: BayDepth.FrontSource
-        if surround.count >= o.minSurroundPoints {
-            (front, frontFrom) = (surround, .surround)
-        } else if face.count >= o.minFrontPoints {
-            (front, frontFrom) = (face, .applianceFront)
-        } else {
-            return nil
+        guard face.count >= o.minFrontPoints else { return nil }
+        // 둘레 장 앞면이 보이면(장 입구) 가전 앞면에서 장이 들어간 만큼 뺀다. 가전이 튀어나와 있어도 장 앞면 기준이 된다
+        // 가전 앞면 깊이를 벽을 따라 맞춘 직선(가전이 벽과 틀어져 있으면 끝마다 다르다)
+        let line = fitLine(face)
+        func frontD(at point: SIMD3<Float>) -> Float { line.0 * simd_dot(point - wc, wall.axis) + line.1 }
+        let sides = object.opening?.faces ?? []
+        let leftRight = sides.filter { $0.side == .left || $0.side == .right }
+        let used = leftRight.isEmpty ? sides : leftRight
+        let frontFrom: BayDepth.FrontSource = used.isEmpty ? .applianceFront : .surround
+        // 장 앞면 깊이: 그쪽 가전 앞면 끝 깊이 − 튀어나온 길이(장 앞면은 가전 끝 옆에 있다)
+        let fronts: [Float] = used.isEmpty ? [median(face.map(\.d))] : used.map { side in
+            let edge = side.side == .left ? fc - ex * hw : side.side == .right ? fc + ex * hw : fc
+            return frontD(at: edge) - side.setback
         }
         let back: Float
         let backFrom: BayDepth.BackSource
@@ -183,13 +180,12 @@ nonisolated public enum ApplianceBay {
         } else {
             (back, backFrom) = (0, .roomPlanWall)
         }
-        let depth = median(front.map(\.d)) - back
-        // 둘레 장이 한쪽에만 보이면 가로로 안 퍼져 기울기를 모른다 → 가전 앞면으로 잰다
-        let slope = tilt(front, minSpan: o.minTiltSpan) ?? tilt(face, minSpan: o.minTiltSpan) ?? 0
+        let depth = fronts.reduce(0, +) / Float(fronts.count) - back
+        let slope = tilt(face, minSpan: o.minTiltSpan) ?? 0
         let spread = abs(slope) * hw
         return BayDepth(depth: depth, minDepth: depth - spread, maxDepth: depth + spread,
                         tiltDegrees: atan(slope) * 180 / .pi, frontFrom: frontFrom, backFrom: backFrom,
-                        wallID: wall.wall.id, wallNumber: wall.number, frontPoints: front.count, wallPoints: wallD.count)
+                        wallID: wall.wall.id, wallNumber: wall.number, frontPoints: face.count, wallPoints: wallD.count)
     }
 
     /// 벽을 따라 갈수록 앞면 깊이가 변하는 비율(d/s). 두 번 맞춰 다른 면(손잡이·옆판) 점은 뺀다
@@ -209,6 +205,14 @@ nonisolated public enum ApplianceBay {
         let kept = pts.filter { abs($0.d - (a0 * $0.s + b0)) <= 0.02 }
         guard kept.count >= 10, let (a, _) = fit(kept) else { return a0 }
         return a
+    }
+
+    /// d = a·s + b. 가로로 안 퍼졌으면 기울기 0(가운데값)
+    static func fitLine(_ pts: [(s: Float, d: Float)]) -> (Float, Float) {
+        let mid = median(pts.map(\.d))
+        guard let a = tilt(pts, minSpan: 0.10) else { return (0, mid) }
+        let b = median(pts.map { $0.d - a * $0.s })
+        return (a, b)
     }
 
     static func horizontal(_ v: SIMD3<Float>) -> SIMD3<Float>? {

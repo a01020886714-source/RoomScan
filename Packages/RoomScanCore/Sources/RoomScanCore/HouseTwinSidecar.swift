@@ -113,11 +113,13 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var readText: ReadText?
         /// 자리 깊이. 못 쟀으면 null
         public var bay: Bay?
+        /// 장 입구(둘레 장 앞면에서 잰 가로·높이, 장보다 튀어나온 길이, 쪽마다 틈). 둘레 장을 못 찾으면 null
+        public var opening: ApplianceOpening?
 
         enum CodingKeys: String, CodingKey {
             case roomPlanID, category, confidence, inUSDZ, hideRequested, center, yawDegrees, box, front
             case scannedMM = "scanned_mm"
-            case sizeSource, readText, bay
+            case sizeSource, readText, bay, opening
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -135,6 +137,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             try c.encode(sizeSource, forKey: .sizeSource)
             try c.encodeIfPresent(readText, forKey: .readText)
             try c.encode(bay, forKey: .bay)
+            try c.encode(opening, forKey: .opening)
         }
     }
 
@@ -161,6 +164,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             case applianceFront
             /// 가전 모델명을 못 읽음(또는 한 번만 읽어 확실하지 않음)
             case applianceModel
+            /// 장 입구 가로를 못 잼(양옆 장 끝 중 못 찾은 쪽이 있음)
+            case applianceOpening
             /// 벽을 거의 못 봄
             case wallUnseen
             /// 벽 일부 구간을 못 봄
@@ -239,6 +244,12 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                 size = Millimeters(meters: front?.width ?? obj.dimensions.x, front?.height ?? obj.dimensions.y, nil)
                 unknowns.append(Unknown(kind: .applianceDepth, target: obj.id,
                                         message: Self.depthMessage(name: name, box: obj.dimensions.z, bay: obj.bay)))
+                if front != nil, obj.opening?.width == nil {
+                    let found = Set(obj.opening?.faces.map(\.side) ?? [])
+                    let missing = [ApplianceOpening.Side.left, .right].filter { !found.contains($0) }.map(\.koreanName)
+                    unknowns.append(Unknown(kind: .applianceOpening, target: obj.id,
+                                            message: "\(name) 장 입구 가로: \(missing.joined(separator: "·")) 장 끝을 찾지 못했습니다(장이 없거나 가려졌거나 물건이 있음)."))
+                }
                 if front == nil {
                     unknowns.append(Unknown(kind: .applianceFront, target: obj.id,
                                             message: String(format: "%@ 가로·높이: 옆 장과 경계가 보이지 않아 LiDAR로 못 쟀습니다(RoomPlan 상자 %.0f×%.0fcm).",
@@ -265,7 +276,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                              center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
                              scannedMM: size,
                              sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
-                             bay: obj.bay.map(Bay.init))
+                             bay: obj.bay.map(Bay.init), opening: obj.opening)
         }
 
         let wallItems = walls.map { w in
