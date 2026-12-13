@@ -373,7 +373,10 @@ struct ResultView: View {
             Text(meta.outcome.title).fontWeight(.semibold)
             if meta.isSynthetic { Text("테스트 데이터").foregroundStyle(.yellow) }
             if !model.objects.isEmpty {
-                Text("가구 \(model.objects(in: .fixed).count)").foregroundStyle(.purple)
+                let fixed = model.objects(in: .fixed)
+                let appliances = model.objects.filter(\.isAppliance).count
+                Text("가전 \(appliances)").foregroundStyle(.teal)
+                Text("가구 \(fixed.count - fixed.filter(\.isAppliance).count)").foregroundStyle(.purple)
                 Text("임시 \(model.objects(in: .temporary).count)").foregroundStyle(.yellow)
                 Text("확인 \(model.objects(in: .review).count)").foregroundStyle(.orange)
             }
@@ -670,7 +673,8 @@ private struct ObjectLayerSheet: View {
                             ObjectLayerRow(object: o) { model.setLayer($0, for: o.id) }
                         }
                     } header: {
-                        Text("\(layer.title) \(items.count)")
+                        let appliances = items.filter(\.isAppliance).count
+                        Text(appliances > 0 ? "\(layer.title) \(items.count) (가전 \(appliances))" : "\(layer.title) \(items.count)")
                     } footer: {
                         Text(Self.footer(layer))
                     }
@@ -697,7 +701,14 @@ private struct ObjectLayerRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(object.displayName).font(.subheadline)
+                HStack(spacing: 6) {
+                    Text(object.displayName).font(.subheadline)
+                    if object.isAppliance {
+                        Text("가전").font(.caption2.weight(.semibold)).foregroundStyle(.teal)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .overlay(Capsule().stroke(.teal))
+                    }
+                }
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
                     Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

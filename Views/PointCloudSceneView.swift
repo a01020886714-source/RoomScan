@@ -290,7 +290,7 @@ struct PointCloudSceneView: UIViewRepresentable {
             let layer = layers[o.id] ?? o.layer
             node.isHidden = layer == .temporary && !showTemporary
             if c.appliedLayers[o.id] != layer {
-                Self.style(node, for: layer)
+                Self.style(node, for: layer, appliance: o.isAppliance)
                 c.appliedLayers[o.id] = layer
             }
         }
@@ -449,13 +449,15 @@ struct PointCloudSceneView: UIViewRepresentable {
         return node
     }
 
-    /// 가구·가전: 보라 면 · 임시 물체: 반투명 노랑 면 · 확인 필요: 주황 선
-    static func style(_ node: SCNNode, for layer: ObjectLayer) {
+    /// 가구: 보라 면 · 기존 가전: 청록 면(장과 구별) · 임시 물체: 반투명 노랑 면(가전은 반투명 청록) · 확인 필요: 주황 선
+    static func style(_ node: SCNNode, for layer: ObjectLayer, appliance: Bool = false) {
         guard let m = node.geometry?.firstMaterial else { return }
-        m.diffuse.contents = color(for: layer)
+        m.diffuse.contents = appliance && layer != .review ? applianceColor : color(for: layer)
         m.fillMode = layer == .review ? .lines : .fill
         m.transparency = layer == .temporary ? 0.55 : 1
     }
+
+    static let applianceColor = UIColor.systemTeal
 
     static func color(for layer: ObjectLayer) -> UIColor {
         switch layer {
