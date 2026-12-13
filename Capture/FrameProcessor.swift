@@ -34,6 +34,8 @@ nonisolated struct FrameProcessingOutput: Sendable {
     var validRatio: Float
     var processingMs: Double
     var depthSize: String
+    /// 이 프레임의 카메라 위치(월드). 모서리 번짐 세기에 쓴다
+    var cameraPosition: SIMD3<Float> = .zero
 }
 
 /// CVPixelBuffer 위의 `DepthFrameSource`. 잠금은 호출자가 관리한다.
@@ -147,7 +149,10 @@ nonisolated enum FrameProcessor {
 
         return FrameProcessingOutput(status: result.rejectedForLowConfidence ? .lowConfidence : .ok,
                                      points: result.points, validRatio: result.validRatio,
-                                     processingMs: ms(), depthSize: depthSize)
+                                     processingMs: ms(), depthSize: depthSize,
+                                     cameraPosition: SIMD3(input.cameraTransform.columns.3.x,
+                                                           input.cameraTransform.columns.3.y,
+                                                           input.cameraTransform.columns.3.z))
     }
 }
 

@@ -98,6 +98,8 @@ final class ScanCaptureController {
     /// 제품 글자 읽기 간격과 한 스캔에서 모을 최대 개수
     static let textReadInterval: TimeInterval = 1.0
     static let maxTextSightings = 2000
+    /// 가전 둘레에서 모서리 번짐으로 보고 덜어 낸 점(확인용)
+    static let smearFile = "smear-removed.ply"
 
     init(store: ScanStore) {
         self.store = store
@@ -310,7 +312,8 @@ final class ScanCaptureController {
             let output = await FrameProcessor.process(input)
             var outcome: PointAccumulator.AddOutcome?
             if case .ok = output.status {
-                outcome = await accumulator.add(output.points)
+                // 카메라 위치도 넘겨 가전 둘레 모서리 번짐(다른 프레임이 뚫고 본 자리)을 센다
+                outcome = await accumulator.add(output.points, origin: output.cameraPosition)
             }
             self?.completeJob(output, outcome: outcome)
         }
@@ -486,6 +489,8 @@ final class ScanCaptureController {
         diag.compactions = accStats.compactions
         diag.pointCapReached = accStats.capReached
         diag.finalCompactionVoxel = accStats.currentCompactionVoxel
+        diag.smearVoteMs = accStats.carveMs
+        diag.smearVoteCells = accStats.voteCells
         // 최종 구조를 먼저 만들어 가전 둘레를 정한 뒤 점을 합친다(가전 둘레 1cm, 나머지 2cm)
         let buildOutcome = await Self.buildRoom(roomEnd?.data)
 
@@ -511,7 +516,9 @@ final class ScanCaptureController {
 
         let structure = room.map(StructurePrimitive.primitives(from:)) ?? []
         let detail = DetailRegion.appliances(in: structure) + liveDetail
-        let points = await accumulator.finalize(voxelSize: Self.outputVoxel, detail: detail)
+        let final = await accumulator.finalizeSplit(voxelSize: Self.outputVoxel, detail: detail)
+        let points = final.points
+        diag.smearRemovedPoints = final.removed.count
         diag.detailRegions = detail.count
         diag.detailPoints = await Self.countInside(points, detail)
         let hasStructure = !structure.isEmpty
@@ -556,8 +563,11 @@ final class ScanCaptureController {
             diagnostics: diag,
             notes: notes)
         metadata.detailVoxelSize = detail.isEmpty ? nil : DetailRegion.detailVoxel
+        var extraFiles = exported.extraFiles
+        // 덜어 낸 번짐 점은 확인용으로 따로 남긴다(지운 게 맞았는지 같은 스캔으로 비교)
+        if !final.removed.isEmpty { extraFiles[Self.smearFile] = PointCloudPLY.encode(final.removed) }
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
-                                           capturedRoomJSON: exported.json, extraFiles: exported.extraFiles,
+                                           capturedRoomJSON: exported.json, extraFiles: extraFiles,
                                            objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects),
                                            textSightings: text)
         do {

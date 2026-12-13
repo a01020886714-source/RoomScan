@@ -148,6 +148,12 @@ nonisolated public struct CaptureDiagnostics: Codable, Sendable, Equatable {
     /// 저장한 점 중 가전 둘레(1cm) 점 수와 둘레 영역 수
     public var detailPoints: Int?
     public var detailRegions: Int?
+    // 모서리 번짐 지우기. 예전 파일에는 없다
+    /// 가전 둘레에서 번짐으로 보고 덜어 낸 점 수(1cm로 합친 뒤)
+    public var smearRemovedPoints: Int?
+    /// 번짐 세기 시간(프레임당)과 센 칸 수
+    public var smearVoteMs: LatencySummary?
+    public var smearVoteCells: Int?
 
     public init() {}
 

@@ -6,6 +6,8 @@ import simd
 /// - 압축 후에도 많이 남으면 다음 압축 복셀을 키운다.
 /// - `hardCap`을 넘는 추가는 거부하고 `capReached`를 기록한다.
 /// - 가전 둘레(`detail`)는 압축 복셀이 커져도 1cm로 남긴다(앞면 측정용).
+/// - 카메라 위치를 같이 주면 가전 둘레에서 다른 프레임이 뚫고 지나간 자리(모서리 번짐)를 세어 두었다가
+///   `finalizeSplit`에서 덜어 낸다(`FreeSpaceVotes`).
 public actor PointAccumulator {
     public struct Limits: Sendable, Equatable {
         public var softCap: Int
@@ -30,6 +32,17 @@ public actor PointAccumulator {
         public var compactions: Int
         public var capReached: Bool
         public var currentCompactionVoxel: Float
+        /// 번짐 세기에 든 시간(프레임당 ms)과 칸 수
+        public var carveMs: LatencySummary?
+        public var voteCells: Int = 0
+        public var voteCellsFull = false
+    }
+
+    public struct Final: Sendable {
+        /// 저장할 점
+        public var points: [ScanPoint]
+        /// 번짐으로 보고 덜어 낸 점(가전 둘레, 1cm로 합침). 확인용으로 따로 남긴다
+        public var removed: [ScanPoint]
     }
 
     private let limits: Limits
@@ -39,10 +52,26 @@ public actor PointAccumulator {
     private var compactions = 0
     private var capReached = false
     private var detail: [DetailRegion] = []
+    private var votes: FreeSpaceVotes
+    private var carveLatency = LatencyRecorder(capacity: 2048)
 
-    public init(limits: Limits = Limits()) {
+    public init(limits: Limits = Limits(), votes: FreeSpaceVotes.Options = .init()) {
         self.limits = limits
         self.compactionVoxel = limits.compactionVoxel
+        self.votes = FreeSpaceVotes(options: votes)
+    }
+
+    /// 한 프레임의 점과 그 프레임의 카메라 위치(월드)
+    public func add(_ newPoints: [ScanPoint], origin: SIMD3<Float>) -> AddOutcome {
+        let outcome = add(newPoints)
+        if case .accepted = outcome {
+            let clock = ContinuousClock()
+            let start = clock.now
+            votes.add(newPoints, origin: origin, regions: detail)
+            let d = clock.now - start
+            carveLatency.record(Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15)
+        }
+        return outcome
     }
 
     public func add(_ newPoints: [ScanPoint]) -> AddOutcome {
@@ -66,14 +95,22 @@ public actor PointAccumulator {
 
     public func stats() -> Stats {
         Stats(count: points.count, accepted: accepted, compactions: compactions,
-              capReached: capReached, currentCompactionVoxel: compactionVoxel)
+              capReached: capReached, currentCompactionVoxel: compactionVoxel,
+              carveMs: carveLatency.summary(), voteCells: votes.cellCount, voteCellsFull: votes.full)
     }
 
     /// 최종 다운샘플링 결과. `detail` 안은 1cm로 남긴다. 누적 데이터는 비운다.
     public func finalize(voxelSize: Float, detail final: [DetailRegion] = []) -> [ScanPoint] {
-        let result = VoxelGrid.downsample(points, voxelSize: voxelSize, detail: final)
+        finalizeSplit(voxelSize: voxelSize, detail: final).points
+    }
+
+    /// 최종 다운샘플링 + 가전 둘레 번짐 덜어 내기. 누적 데이터는 비운다.
+    public func finalizeSplit(voxelSize: Float, detail final: [DetailRegion] = []) -> Final {
+        let (kept, removed) = votes.split(points, regions: final)
         points = []
-        return result
+        votes = FreeSpaceVotes(options: votes.options)
+        return Final(points: VoxelGrid.downsample(kept, voxelSize: voxelSize, detail: final),
+                     removed: VoxelGrid.downsample(removed, voxelSize: DetailRegion.detailVoxel))
     }
 
     private func compact() {

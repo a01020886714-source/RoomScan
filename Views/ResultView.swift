@@ -456,6 +456,10 @@ private struct ScanInfoSheet: View {
                     if let n = metadata.diagnostics.detailPoints {
                         row("가전 둘레 점", "\(n.formatted())개 · 둘레 \(metadata.diagnostics.detailRegions ?? 0)곳")
                     }
+                    if let n = metadata.diagnostics.smearRemovedPoints {
+                        row("모서리 번짐 지움", "\(n.formatted())개"
+                            + (metadata.diagnostics.smearVoteMs.map { String(format: " · 프레임당 p95 %.1fms", $0.p95) } ?? ""))
+                    }
                     if let v = metadata.diagnostics.finalCompactionVoxel {
                         row("스캔 중 압축 칸", String(format: "%.1f cm", v * 100))
                     }

@@ -39,6 +39,17 @@ struct RealScanProbeTests {
                 }
                 print("[probe]", line)
             }
+            // 모서리 번짐을 덜어 낸 스캔이면, 덜어 내기 전(점 + 덜어 낸 점)과 앞면 가로·높이를 비교한다
+            if let data = try? Data(contentsOf: loaded.packageURL.appending(path: "smear-removed.ply")),
+               let removed = try? PointCloudPLY.decode(data), !removed.isEmpty {
+                let before = ApplianceFront.annotate(file.all, points: loaded.points + removed, floorHeight: file.floorHeight)
+                for (o, b) in zip(fronted, before) where o.isAppliance {
+                    func text(_ f: FrontMeasure?) -> String {
+                        f.map { String(format: "%.1f×%.1f", $0.width * 100, $0.height * 100) } ?? "-"
+                    }
+                    print("[smear] \(meta.id.uuidString.prefix(8)) \(o.category) 덜어 낸 점 \(removed.count): 전 \(text(b.front)) → 후 \(text(o.front))")
+                }
+            }
             // 가전 후보: 실제 가전을 수납장으로 바꿔 두고 규칙이 다시 찾는지 본다(RoomPlan이 빌트인을 수납장으로 본 경우 흉내)
             let text = loaded.textSightings
             for target in file.all where target.isAppliance && ApplianceFront.frontCategories.contains(target.category) {
