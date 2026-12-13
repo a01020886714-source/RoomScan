@@ -26,6 +26,8 @@ nonisolated public struct FrontMeasure: Codable, Sendable, Equatable {
     public var method: Method
     /// 앞면 평면에서 쓴 점 수
     public var pointCount: Int
+    /// 앞면이 RoomPlan 상자 앞면과 틀어진 각(도, y축). 맞춰 돌린 뒤 쟀다. 예전 파일에는 없다
+    public var yawDegrees: Float?
 
     public init(width: Float, height: Float, bottomAboveFloor: Float?, topAboveFloor: Float?,
                 center: SIMD2<Float>, plane: Float, method: Method, pointCount: Int) {
@@ -61,6 +63,11 @@ nonisolated public enum ApplianceFront {
         public var maxGapBins = 3
         /// 윤곽으로 잴 때: 가운데 칸 점 밀도의 이 비율보다 듬성한 칸은 다른 면(옆 장 옆판·벽 끝)으로 본다
         public var outlineDensity: Float = 0.3
+        /// 밝기로 잴 때: 가운데 칸 점 밀도의 이 비율보다 듬성한 칸(가전과 장 사이 깊은 틈)은 경계로 본다
+        public var contrastDensity: Float = 0.3
+        /// 앞면이 상자와 이 각도보다 틀어져 있으면 돌려서 잰다(도). 너무 크면 다른 면으로 보고 돌리지 않는다
+        public var minYaw: Float = 1
+        public var maxYaw: Float = 15
         public init() {}
     }
 
@@ -96,12 +103,26 @@ nonisolated public enum ApplianceFront {
         }
 
         // 앞면 평면: 상자 가로·높이 안 점들의 z 분포에서 가장 빽빽한 칸
-        var zHist: [Int: Int] = [:]
-        for e in local where abs(e.p.x) <= half.x && abs(e.p.y) <= half.y {
-            zHist[Int((e.p.z / o.bin).rounded(.down)), default: 0] += 1
+        func facePlane(_ pts: [(p: SIMD3<Float>, lum: Float)]) -> Float? {
+            var zHist: [Int: Int] = [:]
+            for e in pts where abs(e.p.x) <= half.x && abs(e.p.y) <= half.y {
+                zHist[Int((e.p.z / o.bin).rounded(.down)), default: 0] += 1
+            }
+            guard let peak = zHist.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key < $1.key) }) else { return nil }
+            return (Float(peak.key) + 0.5) * o.bin
         }
-        guard let peak = zHist.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key < $1.key) }) else { return nil }
-        let plane = (Float(peak.key) + 0.5) * o.bin
+        guard var plane = facePlane(local) else { return nil }
+        // 앞면이 RoomPlan 상자와 몇 도 틀어져 있으면(실측 4.6°) 한쪽 끝이 앞면 띠를 벗어나 좁게 잰다.
+        // 앞면 기울기를 맞춰 상자 로컬 좌표를 y축으로 돌린 뒤 잰다
+        var yaw: Float = 0
+        let rough = local.filter { abs($0.p.z - plane) <= o.planeBand * 1.5 && abs($0.p.x) <= half.x && abs($0.p.y) <= half.y }
+        if let a = Self.slope(rough.map { ($0.p.x, $0.p.z) }), abs(a) > tan(o.minYaw * .pi / 180), abs(a) < tan(o.maxYaw * .pi / 180) {
+            yaw = atan(a)
+            let c = cos(yaw), sn = sin(yaw)
+            local = local.map { (SIMD3($0.p.x * c + $0.p.z * sn, $0.p.y, -$0.p.x * sn + $0.p.z * c), $0.lum) }
+            guard let p = facePlane(local) else { return nil }
+            plane = p
+        }
         let face = local.filter { abs($0.p.z - plane) <= o.planeBand }
         guard face.count >= o.minPoints else { return nil }
 
@@ -119,10 +140,11 @@ nonisolated public enum ApplianceFront {
                 let threshold = (mi + mr) / 2
                 let darkInside = mi < mr
                 func inside(_ v: Float) -> Bool { darkInside ? v < threshold : v > threshold }
+                // 가전과 장 사이 틈도 어두워 밝기로는 가전과 같다. 틈은 깊어서 앞면 띠에 점이 적으니 듬성한 칸은 경계로 본다
                 xr = run(face.filter { coreY.contains($0.p.y) }.map { ($0.p.x, inside($0.lum)) },
-                         span: -lim.x...lim.x, core: coreX, options: o)
+                         span: -lim.x...lim.x, core: coreX, options: o, density: o.contrastDensity)
                 yr = run(face.filter { coreX.contains($0.p.x) }.map { ($0.p.y, inside($0.lum)) },
-                         span: -lim.y...lim.y, core: coreY, options: o)
+                         span: -lim.y...lim.y, core: coreY, options: o, density: o.contrastDensity)
                 method = .contrast
             }
         }
@@ -146,11 +168,16 @@ nonisolated public enum ApplianceFront {
 
         let bottom = (origin + axes * SIMD3(0, yr.lowerBound, 0)).y
         let top = (origin + axes * SIMD3(0, yr.upperBound, 0)).y
-        return FrontMeasure(width: xr.upperBound - xr.lowerBound, height: yr.upperBound - yr.lowerBound,
-                            bottomAboveFloor: floorHeight.map { bottom - $0 },
-                            topAboveFloor: floorHeight.map { top - $0 },
-                            center: SIMD2((xr.lowerBound + xr.upperBound) / 2, (yr.lowerBound + yr.upperBound) / 2),
-                            plane: plane, method: method, pointCount: face.count)
+        // 돌린 좌표의 앞면 가운데를 상자 로컬로 되돌린다(plane은 그 가운데 점의 z)
+        let cx = (xr.lowerBound + xr.upperBound) / 2
+        let c = cos(yaw), sn = sin(yaw)
+        var m = FrontMeasure(width: xr.upperBound - xr.lowerBound, height: yr.upperBound - yr.lowerBound,
+                             bottomAboveFloor: floorHeight.map { bottom - $0 },
+                             topAboveFloor: floorHeight.map { top - $0 },
+                             center: SIMD2(cx * c - plane * sn, (yr.lowerBound + yr.upperBound) / 2),
+                             plane: cx * sn + plane * c, method: method, pointCount: face.count)
+        m.yawDegrees = yaw * 180 / .pi
+        return m
     }
 
     /// 칸마다 '안쪽' 점이 절반 이상이면 안쪽 칸. 가운데 범위(`core`)와 겹치는 가장 긴 안쪽 구간을 돌려준다.
@@ -217,6 +244,24 @@ nonisolated public enum ApplianceFront {
         let hi = b + 1 < n && state[b + 1] == .colour ? b : b - 1
         guard hi >= lo else { return nil }
         return (span.lowerBound + Float(lo) * o.bin)...(span.lowerBound + Float(hi + 1) * o.bin)
+    }
+
+    /// z = a·x + b의 a. 두 번 맞춰 다른 면 점은 뺀다. 가로로 30cm 넘게 안 퍼졌으면 nil
+    static func slope(_ v: [(Float, Float)]) -> Float? {
+        let xs = v.map(\.0).sorted()
+        guard v.count >= 50, xs[xs.count * 9 / 10] - xs[xs.count / 10] >= 0.30 else { return nil }
+        func fit(_ v: [(Float, Float)]) -> (Float, Float)? {
+            let n = Float(v.count)
+            let mx = v.reduce(0) { $0 + $1.0 } / n, mz = v.reduce(0) { $0 + $1.1 } / n
+            let sxx = v.reduce(0) { $0 + ($1.0 - mx) * ($1.0 - mx) }
+            guard sxx > 1e-6 else { return nil }
+            let a = v.reduce(0) { $0 + ($1.0 - mx) * ($1.1 - mz) } / sxx
+            return (a, mz - a * mx)
+        }
+        guard let (a0, b0) = fit(v) else { return nil }
+        let kept = v.filter { abs($0.1 - (a0 * $0.0 + b0)) <= 0.015 }
+        guard kept.count >= 30, let (a, _) = fit(kept) else { return a0 }
+        return a
     }
 
     static func median(_ v: [Float]) -> Float {

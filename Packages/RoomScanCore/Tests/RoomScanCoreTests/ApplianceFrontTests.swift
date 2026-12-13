@@ -122,4 +122,34 @@ struct ApplianceFrontTests {
         let old = try JSONDecoder().decode(LayeredObject.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(old.front == nil)
     }
+
+    @Test("앞면이 RoomPlan 상자와 4.6° 틀어진 냉장고: 돌려 맞춰 끝까지 잰다(실측: 안 돌리면 91cm를 78cm로)")
+    func yawedFridge() throws {
+        let fridge = object("refrigerator", center: SIMD3(0, 0.9, 1), size: SIMD3(1.0, 1.8, 0.72))
+        let k = tan(Float(4.6) * .pi / 180)
+        var pts: [ScanPoint] = []
+        for lx in stride(from: Float(-0.456), through: 0.456, by: 0.01) {
+            for ly in stride(from: Float(-0.88), through: 0.88, by: 0.02) {
+                let p = fridge.transform * SIMD4(lx, ly, 0.33 + k * lx, 1)
+                pts.append(ScanPoint(position: SIMD3(p.x, p.y, p.z), color: SIMD3(repeating: 180)))
+            }
+        }
+        let f = try #require(ApplianceFront.measure(fridge, points: pts, floorHeight: 0))
+        #expect(abs(f.width - 0.912) <= 0.02)
+        #expect(abs((f.yawDegrees ?? 0) - 4.6) <= 0.5)
+    }
+
+    @Test("오븐 옆 깊은 틈은 어두워도 점이 듬성해 문에 넣지 않는다(실측: 틈까지 넣어 67cm)")
+    func darkGapBesideOven() throws {
+        let oven = object("oven", center: SIMD3(1, 1.165, 0.5), size: SIMD3(0.70, 0.55, 0.58))
+        // 문 x −0.30…0.30, 오른쪽 0.30…0.35는 깊은 틈(어둡고 점이 1/6), 그 밖은 밝은 장
+        var pts = face(of: oven, plane: 0.29, x: -0.9...0.9, y: -0.6...0.6, spacing: 0.01) { x, y in
+            if x > 0.30 && x < 0.35 { return nil }
+            return abs(x) <= 0.30 && abs(y) <= 0.23 ? 20 : 200
+        }
+        pts += face(of: oven, plane: 0.29, x: 0.305...0.345, y: -0.23...0.23, spacing: 0.04) { _, _ in 25 }
+        let f = try #require(ApplianceFront.measure(oven, points: pts, floorHeight: 0))
+        #expect(f.method == .contrast)
+        #expect(abs(f.width - 0.60) <= 0.02)
+    }
 }
