@@ -29,6 +29,8 @@ nonisolated public struct ScanMetadata: Codable, Sendable, Equatable, Identifiab
     public var name: String
     public var createdAt: Date
     public var appVersion: String
+    /// 가전 둘레를 더 촘촘하게 남긴 복셀 크기(m). 예전 스캔은 nil(모두 `voxelSize`)
+    public var detailVoxelSize: Float?
     public var deviceModel: String
     public var outcome: ScanOutcome
     /// 합성 테스트 데이터 여부(실제 스캔이 아님)

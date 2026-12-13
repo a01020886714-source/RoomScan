@@ -84,6 +84,8 @@ final class ScanCaptureController {
     @ObservationIgnored private var lastTextAttempt: TimeInterval = 0
     @ObservationIgnored private var textReads = 0
     @ObservationIgnored private var textLatency = LatencyRecorder()
+    /// 스캔 중 RoomPlan이 찾은 가전 둘레(점을 1cm로 남길 곳)
+    @ObservationIgnored private var liveDetail: [DetailRegion] = []
 
     // MARK: 튜닝 값
     static let tickInterval: Duration = .milliseconds(100)
@@ -334,6 +336,18 @@ final class ScanCaptureController {
         textSightings.append(contentsOf: output.sightings.prefix(Self.maxTextSightings - textSightings.count))
     }
 
+    /// RoomPlan이 가전을 찾으면 그 둘레의 점은 압축해도 1cm로 남긴다(앞면 측정 정확도)
+    private func updateLiveDetail(_ room: CapturedRoom) {
+        let appliances = room.objects.filter { ApplianceFront.frontCategories.contains("\($0.category)") }
+        let regions = appliances.map {
+            DetailRegion(transform: $0.transform, size: $0.dimensions, margin: DetailRegion.defaultMargin)
+        }
+        guard regions != liveDetail else { return }
+        liveDetail = regions
+        let accumulator = self.accumulator
+        Task { await accumulator.setDetail(regions) }
+    }
+
     private func completeJob(_ output: FrameProcessingOutput, outcome: PointAccumulator.AddOutcome?) {
         pendingJobs -= 1
         processingLatency.record(output.processingMs)
@@ -388,6 +402,7 @@ final class ScanCaptureController {
         case .updated(let room):
             latestLiveRoom = room
             diag.roomPlanUpdates += 1
+            updateLiveDetail(room)
         case .ended(let data, let error):
             roomEnd = (data, error)
             diag.roomPlanEndError = error.map { "\($0.code): \($0.message)" }
@@ -470,9 +485,9 @@ final class ScanCaptureController {
         let accStats = await accumulator.stats()
         diag.compactions = accStats.compactions
         diag.pointCapReached = accStats.capReached
-        async let builtRoom = Self.buildRoom(roomEnd?.data)
-        async let downsampled = accumulator.finalize(voxelSize: Self.outputVoxel)
-        let (buildOutcome, points) = await (builtRoom, downsampled)
+        diag.finalCompactionVoxel = accStats.currentCompactionVoxel
+        // 최종 구조를 먼저 만들어 가전 둘레를 정한 뒤 점을 합친다(가전 둘레 1cm, 나머지 2cm)
+        let buildOutcome = await Self.buildRoom(roomEnd?.data)
 
         var notes: [String] = []
         var room: CapturedRoom?
@@ -495,6 +510,10 @@ final class ScanCaptureController {
         if diag.pointCapReached { notes.append("포인트 상한에 도달해 이후 프레임은 버렸습니다.") }
 
         let structure = room.map(StructurePrimitive.primitives(from:)) ?? []
+        let detail = DetailRegion.appliances(in: structure) + liveDetail
+        let points = await accumulator.finalize(voxelSize: Self.outputVoxel, detail: detail)
+        diag.detailRegions = detail.count
+        diag.detailPoints = await Self.countInside(points, detail)
         let hasStructure = !structure.isEmpty
         guard hasStructure || !points.isEmpty else {
             phase = .failed(diag.framesWithDepth == 0
@@ -530,7 +549,7 @@ final class ScanCaptureController {
         diag.textSightingsKept = text.count
 
         let outcome: ScanOutcome = hasStructure ? (points.isEmpty ? .structureOnly : .complete) : .pointsOnly
-        let metadata = ScanMetadata(
+        var metadata = ScanMetadata(
             name: Self.defaultName(),
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             deviceModel: DeviceSupport.modelIdentifier,
@@ -542,6 +561,7 @@ final class ScanCaptureController {
             alignment: hasStructure && !points.isEmpty ? analysis.alignment : nil,
             diagnostics: diag,
             notes: notes)
+        metadata.detailVoxelSize = detail.isEmpty ? nil : DetailRegion.detailVoxel
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
                                            capturedRoomJSON: exported.json, extraFiles: exported.extraFiles,
                                            objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects),
@@ -572,6 +592,12 @@ final class ScanCaptureController {
         case built(CapturedRoom)
         case failed(String)
         case noData
+    }
+
+    @concurrent
+    nonisolated static func countInside(_ points: [ScanPoint], _ regions: [DetailRegion]) async -> Int {
+        guard !regions.isEmpty else { return 0 }
+        return points.reduce(0) { n, p in regions.contains { $0.contains(p.position) } ? n + 1 : n }
     }
 
     @concurrent

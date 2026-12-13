@@ -435,7 +435,14 @@ private struct ScanInfoSheet: View {
                     row("분류된 물체", "\(s.objects)")
                 }
                 Section {
-                    row("포인트", "\(metadata.pointCount.formatted()) (복셀 \(Int(metadata.voxelSize * 100))cm)")
+                    row("포인트", "\(metadata.pointCount.formatted()) (복셀 \(Int(metadata.voxelSize * 100))cm"
+                        + (metadata.detailVoxelSize.map { ", 가전 둘레 \(Int(($0 * 100).rounded()))cm" } ?? "") + ")")
+                    if let n = metadata.diagnostics.detailPoints {
+                        row("가전 둘레 점", "\(n.formatted())개 · 둘레 \(metadata.diagnostics.detailRegions ?? 0)곳")
+                    }
+                    if let v = metadata.diagnostics.finalCompactionVoxel {
+                        row("스캔 중 압축 칸", String(format: "%.1f cm", v * 100))
+                    }
                     row("미분류 기하", "\(metadata.clusters.count)개")
                     ForEach(metadata.clusters.prefix(8)) { c in
                         let s = c.bounds.size

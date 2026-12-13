@@ -142,6 +142,13 @@ nonisolated public struct CaptureDiagnostics: Codable, Sendable, Equatable {
     public var textSightingsRead: Int?
     public var textSightingsKept: Int?
 
+    // 가전 둘레 촘촘한 점. 예전 파일에는 없다
+    /// 스캔 끝의 압축 복셀(m). 1cm보다 크면 가전 밖은 그만큼 성기다
+    public var finalCompactionVoxel: Float?
+    /// 저장한 점 중 가전 둘레(1cm) 점 수와 둘레 영역 수
+    public var detailPoints: Int?
+    public var detailRegions: Int?
+
     public init() {}
 
     public mutating func reject(_ reason: FrameRejection) {
