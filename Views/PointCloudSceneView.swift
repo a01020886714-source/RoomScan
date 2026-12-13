@@ -86,6 +86,8 @@ struct PointCloudSceneView: UIViewRepresentable {
     var layers: [String: ObjectLayer] = [:]
     var showTemporary = false
     var onSelect: (String) -> Void = { _ in }
+    /// 고른 물체(밝게 강조해 무엇이 골라졌는지 보이게 한다)
+    var selectedID: String?
     /// 치수 재기: 켜져 있으면 누른 곳(벽·바닥·물체 표면)의 월드 좌표를 `onMeasure`로 알린다
     var measuring = false
     var measurePoints: [SIMD3<Float>] = []
@@ -105,6 +107,7 @@ struct PointCloudSceneView: UIViewRepresentable {
         var objects: SCNNode?
         var objectNodes: [String: SCNNode] = [:]
         var appliedLayers: [String: ObjectLayer] = [:]
+        var appliedSelected: String?
         var mode: DisplayMode = .combined
         var onSelect: (String) -> Void = { _ in }
         var measuring = false
@@ -135,31 +138,24 @@ struct PointCloudSceneView: UIViewRepresentable {
         }
 
         /// 물체 상자만 검사한다(벽·바닥은 반투명이라 그 너머 물체를 보고 누르므로 막지 않는다).
-        /// 가장 가까운 상자 안에 다른 상자가 들어 있으면(큰 미분류 덩어리 안의 의자 등) 그중 가장 작은 것을 고른다.
+        /// 면으로 그린 상자(가구·가전·임시)가 선으로 그린 '확인 필요' 덩어리보다 먼저다: 큰 덩어리 선 상자가
+        /// 가구·가전을 감싸고 있어도 손가락 아래 보이는 상자를 고른다. 같은 종류끼리는 카메라에서 가장 가까운 것.
         func select(at location: CGPoint, in view: SCNView) {
             let hits = view.hitTest(location, options: [
                 .searchMode: SCNHitTestSearchMode.all.rawValue,
                 .ignoreHiddenNodes: true,
-                .boundingBoxOnly: true,
                 .categoryBitMask: PointCloudSceneView.objectCategory,
             ])
-            var seen = Set<String>()
-            let candidates = hits.compactMap { hit -> SCNNode? in
-                guard let id = hit.node.name, objectNodes[id] != nil, seen.insert(id).inserted else { return nil }
-                return hit.node
+            let eye = view.pointOfView.map { SIMD3<Float>($0.worldPosition) } ?? .zero
+            var nearest: [String: Float] = [:]
+            for hit in hits {
+                guard let id = hit.node.name, objectNodes[id] != nil else { continue }
+                let d = simd_distance(SIMD3<Float>(hit.worldCoordinates), eye)
+                nearest[id] = min(nearest[id] ?? .infinity, d)
             }
-            guard let nearest = candidates.first, let outer = PointCloudSceneView.worldBox(nearest) else { return }
-            var pick = nearest
-            var pickVolume = Float.greatestFiniteMagnitude
-            for node in candidates.dropFirst() {
-                guard let box = PointCloudSceneView.worldBox(node), outer.contains(box, tolerance: 0.02) else { continue }
-                let volume = box.volume
-                if volume < pickVolume {
-                    pick = node
-                    pickVolume = volume
-                }
-            }
-            if let id = pick.name { onSelect(id) }
+            let ordered = nearest.sorted { $0.value < $1.value }.map(\.key)
+            let solid = ordered.first { appliedLayers[$0] != .review }
+            if let id = solid ?? ordered.first { onSelect(id) }
         }
     }
 
@@ -228,6 +224,13 @@ struct PointCloudSceneView: UIViewRepresentable {
     func updateUIView(_ view: SCNView, context: Context) {
         let c = context.coordinator
         c.onSelect = onSelect
+        if c.appliedSelected != selectedID {
+            for id in [c.appliedSelected, selectedID].compactMap({ $0 }) {
+                c.objectNodes[id]?.geometry?.firstMaterial?.emission.contents =
+                    id == selectedID ? UIColor(white: 0.7, alpha: 1) : UIColor.black
+            }
+            c.appliedSelected = selectedID
+        }
         c.measuring = measuring
         c.onMeasure = onMeasure
         SCNTransaction.begin()
@@ -425,17 +428,6 @@ struct PointCloudSceneView: UIViewRepresentable {
         return group
     }
 
-    /// 노드 상자의 월드 축 정렬 경계 (회전된 RoomPlan 물체 포함)
-    static func worldBox(_ node: SCNNode) -> AxisAlignedBox? {
-        let (lo, hi) = node.boundingBox
-        let a = SIMD3<Float>(lo), b = SIMD3<Float>(hi)
-        var corners: [SIMD3<Float>] = []
-        for x in [a.x, b.x] { for y in [a.y, b.y] { for z in [a.z, b.z] { corners.append(SIMD3(x, y, z)) } } }
-        let world = corners.map { node.simdConvertPosition($0, to: nil) }
-        guard let first = world.first else { return nil }
-        return AxisAlignedBox(min: world.reduce(first, simd_min), max: world.reduce(first, simd_max))
-    }
-
     /// 물체 상자 하나. 이름에 물체 id를 넣어 눌렀을 때 찾는다.
     static func objectNode(_ o: LayeredObject) -> SCNNode {
         let s = o.dimensions
@@ -468,12 +460,3 @@ struct PointCloudSceneView: UIViewRepresentable {
     }
 }
 
-extension AxisAlignedBox {
-    var volume: Float { size.x * size.y * size.z }
-
-    func contains(_ other: AxisAlignedBox, tolerance: Float) -> Bool {
-        let lo = min - SIMD3(repeating: tolerance)
-        let hi = max + SIMD3(repeating: tolerance)
-        return all(other.min .>= lo) && all(other.max .<= hi)
-    }
-}

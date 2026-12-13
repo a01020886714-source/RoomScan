@@ -266,6 +266,7 @@ struct ResultView: View {
                 PointCloudSceneView(content: content, mode: mode, showCeiling: showCeiling,
                                     layers: model.layers, showTemporary: showTemporary,
                                     onSelect: { selectedObjectID = $0 },
+                                    selectedID: selectedObjectID,
                                     measuring: measuring, measurePoints: measurePoints,
                                     onMeasure: { p in measurePoints = measurePoints.count >= 2 ? [p] : measurePoints + [p] },
                                     wallOverlay: wallOverlay)
