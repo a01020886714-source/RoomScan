@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 /// 스캔 중 포인트 누적기. 메인 스레드 밖(actor)에서 동작하며 메모리 상한을 지킨다.
@@ -43,6 +44,8 @@ public actor PointAccumulator {
         public var points: [ScanPoint]
         /// 번짐으로 보고 덜어 낸 점(가전 둘레, 1cm로 합침). 확인용으로 따로 남긴다
         public var removed: [ScanPoint]
+        /// 프레임별 카메라 위치와 가전 둘레 점(`SmearReplay`). 기준을 다시 맞춰 볼 때 쓴다
+        public var replay: Data?
     }
 
     private let limits: Limits
@@ -54,6 +57,7 @@ public actor PointAccumulator {
     private var detail: [DetailRegion] = []
     private var votes: FreeSpaceVotes
     private var carveLatency = LatencyRecorder(capacity: 2048)
+    private var replay = SmearReplay()
 
     public init(limits: Limits = Limits(), votes: FreeSpaceVotes.Options = .init()) {
         self.limits = limits
@@ -68,6 +72,10 @@ public actor PointAccumulator {
             let clock = ContinuousClock()
             let start = clock.now
             votes.add(newPoints, origin: origin, regions: detail)
+            if !detail.isEmpty {
+                replay.append(origin: origin, points: newPoints.lazy.map(\.position)
+                    .filter { p in self.detail.contains { $0.contains(p) } })
+            }
             let d = clock.now - start
             carveLatency.record(Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15)
         }
@@ -107,10 +115,13 @@ public actor PointAccumulator {
     /// 최종 다운샘플링 + 가전 둘레 번짐 덜어 내기. 누적 데이터는 비운다.
     public func finalizeSplit(voxelSize: Float, detail final: [DetailRegion] = []) -> Final {
         let (kept, removed) = votes.split(points, regions: final)
+        let recorded = replay.frames.isEmpty ? nil : replay.encode()
         points = []
         votes = FreeSpaceVotes(options: votes.options)
+        replay = SmearReplay()
         return Final(points: VoxelGrid.downsample(kept, voxelSize: voxelSize, detail: final),
-                     removed: VoxelGrid.downsample(removed, voxelSize: DetailRegion.detailVoxel))
+                     removed: VoxelGrid.downsample(removed, voxelSize: DetailRegion.detailVoxel),
+                     replay: recorded)
     }
 
     private func compact() {

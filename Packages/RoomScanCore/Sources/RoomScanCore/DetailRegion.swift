@@ -7,11 +7,15 @@ import simd
 nonisolated public struct DetailRegion: Sendable, Equatable {
     public var toLocal: simd_float4x4
     public var half: SIMD3<Float>
+    /// 상자 앞뒤 축(월드, 길이 1). 모서리 번짐을 셀 때 '앞면에서 얼마나 앞인가'를 이 축으로 잰다
+    public var normal: SIMD3<Float>
 
     /// `transform`·`size`: 물체 상자. `margin`만큼 넓힌다(앞면 측정 창 25cm보다 커야 둘레까지 촘촘하다)
     public init(transform: simd_float4x4, size: SIMD3<Float>, margin: Float) {
         toLocal = transform.inverse
         half = size * 0.5 + margin
+        let z = SIMD3(transform.columns.2.x, transform.columns.2.y, transform.columns.2.z)
+        normal = simd_length(z) > 0 ? simd_normalize(z) : SIMD3(0, 0, 1)
     }
 
     @inline(__always)

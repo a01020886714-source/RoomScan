@@ -19,13 +19,14 @@ struct FreeSpaceVotesTests {
                               size: SIMD3(0.91, 1.4, 0.7), margin: DetailRegion.defaultMargin)
 
     /// 카메라 x에서 본 한 프레임의 점. `smearing`이면 오른쪽 모서리 밖에 번짐을 찍는다
-    func frame(cameraX: Float, smearing: Bool) -> (points: [ScanPoint], origin: SIMD3<Float>) {
+    func frame(cameraX: Float, smearing: Bool, jitter: Float = 0) -> (points: [ScanPoint], origin: SIMD3<Float>) {
         let origin = SIMD3<Float>(cameraX, 0.9, 1.5)
+        // 프레임마다 자세·깊이 오차: 이 프레임의 점 전체가 앞뒤로 jitter만큼 밀린다
         var pts: [ScanPoint] = []
         for y in stride(from: Float(0.3), through: 1.5, by: 0.02) {
             for x in stride(from: Float(-0.80), through: 0.80, by: 0.02) {
                 if abs(x) <= Self.edge {
-                    pts.append(ScanPoint(position: SIMD3(x, y, 0), color: SIMD3(repeating: 200)))
+                    pts.append(ScanPoint(position: SIMD3(x, y, jitter), color: SIMD3(repeating: 200)))
                     continue
                 }
                 // 뒤 장 점: 빛줄기가 냉장고 앞면을 지나면 가려진다
@@ -37,7 +38,7 @@ struct FreeSpaceVotesTests {
                     // 번짐: 뒤 장 대신 앞면 깊이(z = 0)에 찍힌다
                     pts.append(ScanPoint(position: SIMD3(cross, y, 0), color: SIMD3(repeating: 200)))
                 } else {
-                    pts.append(ScanPoint(position: p, color: SIMD3(repeating: 120)))
+                    pts.append(ScanPoint(position: p + SIMD3(0, 0, jitter), color: SIMD3(repeating: 120)))
                 }
             }
         }
@@ -88,6 +89,19 @@ struct FreeSpaceVotesTests {
         #expect(abs(faceWidth(kept) - Self.clean) <= 0.02)
     }
 
+    @Test("비스듬한 빛줄기 + 프레임마다 ±1.5cm 오차: 진짜 앞면·뒤 장을 깎지 않는다(실측 첫 판은 앞면 12% 지움)")
+    func obliqueJitterKeepsSurfaces() {
+        var votes = FreeSpaceVotes()
+        var all: [ScanPoint] = []
+        for (i, x) in stride(from: Float(-3), through: 3, by: 0.25).enumerated() {
+            let f = frame(cameraX: x, smearing: false, jitter: i % 2 == 0 ? 0.015 : -0.015)
+            votes.add(f.points, origin: f.origin, regions: [region])
+            all += f.points
+        }
+        let removed = votes.split(all, regions: [region]).removed
+        #expect(Float(removed.count) <= Float(all.count) * 0.005, "\(removed.count)/\(all.count) 지움, 예: \(removed.prefix(3).map(\.position))")
+    }
+
     @Test("가전 둘레 밖은 세지도 지우지도 않는다")
     func outsideRegionUntouched() {
         var votes = FreeSpaceVotes()
@@ -103,7 +117,7 @@ struct FreeSpaceVotesTests {
     }
 
     @Test("누적기: 카메라 위치와 같이 넣으면 끝에서 번짐을 덜어 내고 시간을 잰다")
-    func accumulator() async {
+    func accumulator() async throws {
         let acc = PointAccumulator()
         await acc.setDetail([region])
         for (x, s) in smearFrames + clearFrames {
@@ -115,6 +129,13 @@ struct FreeSpaceVotesTests {
         #expect(stats.voteCells > 0 && !stats.voteCellsFull)
         let out = await acc.finalizeSplit(voxelSize: 0.02, detail: [region])
         #expect(!out.removed.isEmpty)
+        // 프레임 기록: 다시 읽어 같은 기준으로 세면 같은 점을 지운다
+        let frames = try #require(try SmearReplay.decode(#require(out.replay)))
+        #expect(frames.count == smearFrames.count + clearFrames.count)
+        var replayed = FreeSpaceVotes()
+        for f in frames { replayed.add(f.points.map { ScanPoint(position: $0, color: .zero) }, origin: f.origin, regions: [region]) }
+        let again = (smearFrames + clearFrames).flatMap { frame(cameraX: $0.0, smearing: $0.1).points }
+        #expect(replayed.split(again, regions: [region]).removed.count > 0)
         #expect(abs(faceWidth(out.points) - Self.clean) <= 0.02, "\(faceWidth(out.points))")
     }
 }

@@ -566,6 +566,8 @@ final class ScanCaptureController {
         var extraFiles = exported.extraFiles
         // 덜어 낸 번짐 점은 확인용으로 따로 남긴다(지운 게 맞았는지 같은 스캔으로 비교)
         if !final.removed.isEmpty { extraFiles[Self.smearFile] = PointCloudPLY.encode(final.removed) }
+        // 프레임별 카메라 위치·가전 둘레 점: 번짐 기준을 실제 스캔으로 다시 맞춰 보는 데 쓴다(기기 안에만)
+        if let replay = final.replay { extraFiles[SmearReplay.fileName] = replay }
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
                                            capturedRoomJSON: exported.json, extraFiles: extraFiles,
                                            objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects),

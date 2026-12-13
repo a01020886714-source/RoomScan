@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import simd
 @testable import RoomScanCore
 
 /// 실제 스캔 폴더로 가전 앞면·자리 깊이를 확인한다(개발용).
@@ -48,6 +49,46 @@ struct RealScanProbeTests {
                         f.map { String(format: "%.1f×%.1f", $0.width * 100, $0.height * 100) } ?? "-"
                     }
                     print("[smear] \(meta.id.uuidString.prefix(8)) \(o.category) 덜어 낸 점 \(removed.count): 전 \(text(b.front)) → 후 \(text(o.front))")
+                }
+            }
+            // 프레임 기록이 있으면 번짐 기준을 바꿔 가며 다시 센다(저장된 점 + 덜어 낸 점이 원래 점)
+            if let data = try? Data(contentsOf: loaded.packageURL.appending(path: SmearReplay.fileName)),
+               let frames = try? SmearReplay.decode(data) {
+                let removed = (try? Data(contentsOf: loaded.packageURL.appending(path: "smear-removed.ply")))
+                    .flatMap { try? PointCloudPLY.decode($0) } ?? []
+                let raw = loaded.points + removed
+                let regions = DetailRegion.appliances(in: loaded.structure)
+                print("[replay] \(meta.id.uuidString.prefix(8)) 프레임 \(frames.count) 점 \(frames.reduce(0) { $0 + $1.points.count })")
+                let variants: [(String, FreeSpaceVotes.Options)] = [
+                    ("끔", { var o = FreeSpaceVotes.Options(); o.minFree = .max; return o }()),
+                    ("기본", .init()),
+                    ("배수1", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; return o }()),
+                    ("배수1·여유6", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; o.margin = 0.06; return o }()),
+                    ("배수0.5", { var o = FreeSpaceVotes.Options(); o.freeRatio = 0.5; return o }()),
+                ]
+                for (name, opt) in variants {
+                    var votes = FreeSpaceVotes(options: opt)
+                    for f in frames {
+                        votes.add(f.points.map { ScanPoint(position: $0, color: .zero) }, origin: f.origin, regions: regions)
+                    }
+                    let split = votes.split(raw, regions: regions)
+                    let objs = ApplianceFront.annotate(file.all, points: split.kept, floorHeight: file.floorHeight)
+                    var line = "[replay]   \(name): 지움 \(split.removed.count)"
+                    for o in objs where o.isAppliance && o.front != nil {
+                        line += String(format: " · %@ %.1f×%.1f", o.category, o.front!.width * 100, o.front!.height * 100)
+                        // 앞면 띠(±2cm) 점 중 지운 비율: 진짜 앞면을 깎는지
+                        let t = o.transform, plane = o.front!.plane
+                        let inv = t.inverse
+                        func onFace(_ p: SIMD3<Float>) -> Bool {
+                            let l = inv * SIMD4(p, 1)
+                            return abs(l.z - plane) <= 0.02 && abs(l.x - o.front!.center.x) <= o.front!.width / 2 - 0.03
+                                && abs(l.y - o.front!.center.y) <= o.front!.height / 2 - 0.03
+                        }
+                        let faceRemoved = split.removed.filter { onFace($0.position) }.count
+                        let faceAll = faceRemoved + split.kept.filter { onFace($0.position) }.count
+                        line += String(format: "(앞면 안쪽 지움 %.1f%%)", Float(faceRemoved) / Float(Swift.max(1, faceAll)) * 100)
+                    }
+                    print(line)
                 }
             }
             // 가전 후보: 실제 가전을 수납장으로 바꿔 두고 규칙이 다시 찾는지 본다(RoomPlan이 빌트인을 수납장으로 본 경우 흉내)

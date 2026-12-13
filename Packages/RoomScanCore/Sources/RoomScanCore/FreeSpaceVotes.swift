@@ -9,7 +9,9 @@ import simd
 ///
 /// - 칸: `voxel`(2cm). 찍힘은 모든 점으로 센다(칸 수만큼 메모리). 비어 있음은 `regions` 안에 찍힌 빛줄기만
 ///   센다(가전 둘레만: 앞면 측정이 필요한 곳이고, 방 전체를 세면 메모리가 너무 크다).
-/// - 빛줄기 끝 `margin`(4cm) 안은 세지 않는다(깊이 잡음). 끝에서 `reach`(30cm)까지만 센다(튀어나온 가전과 뒤 장 사이).
+/// - 거리는 빛줄기가 아니라 가전 상자 앞뒤 축으로 잰다: 끝점보다 `margin`(4cm) 넘게, `reach`(30cm)까지 앞인 칸만 센다.
+///   빛줄기로 재면 비스듬한 빛줄기는 '4cm 앞'이 면에서 1–2cm라 진짜 앞면 칸을 비었다고 센다
+///   (실측 첫 판: 앞면 점의 12%, 뒤 장 점의 20%를 지움). 앞뒤 축과 `minCos`보다 눕은 빛줄기는 세지 않는다.
 nonisolated public struct FreeSpaceVotes: Sendable {
     public struct Options: Sendable, Equatable {
         public var voxel: Float = 0.02
@@ -21,6 +23,8 @@ nonisolated public struct FreeSpaceVotes: Sendable {
         public var freeRatio: Float = 2
         /// 칸 수 상한(메모리). 넘으면 새 칸은 세지 않는다
         public var maxCells = 2_000_000
+        /// 빛줄기와 상자 앞뒤 축 사이 cos가 이보다 작으면(72°보다 눕으면) 세지 않는다
+        public var minCos: Float = 0.3
         public init() {}
     }
 
@@ -68,13 +72,17 @@ nonisolated public struct FreeSpaceVotes: Sendable {
         }
         guard !regions.isEmpty else { return }
         let step = options.voxel / 2
-        for p in points where regions.contains(where: { $0.contains(p.position) }) {
+        for p in points {
+            guard let region = regions.first(where: { $0.contains(p.position) }) else { continue }
             let ray = p.position - origin
             let length = simd_length(ray)
             guard length > options.margin else { continue }
             let dir = ray / length
-            var s = options.margin
-            let end = Swift.min(options.reach, length)
+            let c = abs(simd_dot(dir, region.normal))
+            guard c >= options.minCos else { continue }
+            // 앞뒤 축으로 margin…reach 앞 = 빛줄기로 margin/c…reach/c
+            var s = options.margin / c
+            let end = Swift.min(options.reach / c, length)
             while s <= end {
                 let k = key(p.position - dir * s)
                 if !hitThisFrame.contains(k), freeThisFrame.insert(k).inserted { bump(k, free: true) }
