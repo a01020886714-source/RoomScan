@@ -607,9 +607,23 @@ extension LayeredObject {
         if let w = o.width { parts.append(String(format: "가로 %.0f", w * 100)) }
         if let h = o.height { parts.append(String(format: "높이 %.0f", h * 100)) }
         var s = parts.isEmpty ? "장 입구" : "장 입구 " + parts.joined(separator: " · ") + " cm"
-        if let p = o.protrusion {
+        let sides = o.faces.filter { $0.side == .left || $0.side == .right }
+        let setbacks = sides.map(\.setback)
+        if let lo = setbacks.min(), let hi = setbacks.max(), hi - lo >= 0.02 {
+            // 양옆 장 깊이가 다르면 쪽마다
+            s += " · 장보다 튀어나옴 " + sides.map { String(format: "%@ %.0f", $0.side.koreanName, $0.setback * 100) }
+                .joined(separator: ", ") + " cm"
+        } else if let p = o.protrusion {
             s += abs(p) < 0.01 ? " · 장과 같은 면"
                 : String(format: p > 0 ? " · 장보다 %.0f cm 튀어나옴" : " · 장보다 %.0f cm 들어감", abs(p) * 100)
+        }
+        // 옆 장이 가전 높이 일부에만 있으면(위는 거울·물건 등) 그 높이를 알린다
+        if let f = front {
+            for face in sides {
+                guard let h = face.heightAboveFloor, h.upperBound - h.lowerBound < f.height * 0.7 else { continue }
+                s += String(format: " · %@ 장은 바닥에서 %.0f–%.0f cm만", face.side.koreanName,
+                            h.lowerBound * 100, h.upperBound * 100)
+            }
         }
         let gaps = o.faces.filter { $0.gap >= 0.01 }
             .map { String(format: "%@ %.0f", $0.side.koreanName, $0.gap * 100) }

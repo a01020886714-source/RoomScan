@@ -30,6 +30,7 @@ struct RealScanProbeTests {
                     line += "\n   opening"
                     for f in op.faces {
                         line += String(format: " %@: setback %.1f gap %.1f (n%d)", f.side.rawValue, f.setback * 100, f.gap * 100, f.points)
+                        if let h = f.heightAboveFloor { line += String(format: "[%.0f–%.0fcm]", h.lowerBound * 100, h.upperBound * 100) }
                     }
                     line += String(format: " | width %@ height %@ protrusion %@",
                                    op.width.map { String(format: "%.1f", $0 * 100) } ?? "-",

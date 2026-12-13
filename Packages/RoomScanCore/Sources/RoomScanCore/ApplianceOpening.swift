@@ -30,12 +30,20 @@ nonisolated public struct ApplianceOpening: Codable, Sendable, Equatable {
         /// 가전 앞면 끝 → 장 앞면 끝(m)
         public var gap: Float
         public var points: Int
+        /// 장 앞면을 찾은 구간: 가전 끝을 따라(옆은 가전 앞면 가운데 기준 높이, 위·아래는 가로) m.
+        /// 옆 장이 아래만 있고 위는 거울·물건이면 아래 구간만 남는다
+        public var along: ClosedRange<Float>?
+        /// 옆(왼쪽·오른쪽) 장 앞면을 찾은 높이(바닥에서, m). 바닥을 모르거나 위·아래 장이면 nil
+        public var heightAboveFloor: ClosedRange<Float>?
 
-        public init(side: Side, setback: Float, gap: Float, points: Int) {
+        public init(side: Side, setback: Float, gap: Float, points: Int,
+                    along: ClosedRange<Float>? = nil, heightAboveFloor: ClosedRange<Float>? = nil) {
             self.side = side
             self.setback = setback
             self.gap = gap
             self.points = points
+            self.along = along
+            self.heightAboveFloor = heightAboveFloor
         }
     }
 
@@ -44,7 +52,7 @@ nonisolated public struct ApplianceOpening: Codable, Sendable, Equatable {
     public var width: Float?
     /// 장 입구 높이(m): 아래 장 끝(바닥에 놓인 가전은 바닥) → 위 장 끝. 위 장을 찾았을 때만
     public var height: Float?
-    /// 가전이 장 앞면보다 튀어나온 길이(m): 왼쪽·오른쪽 장 중 큰 값(없으면 위·아래)
+    /// 가전이 장 앞면보다 튀어나온 길이(m): 왼쪽·오른쪽 장 중 큰 값(없으면 위·아래). 쪽마다 값은 `faces`
     public var protrusion: Float?
 
     public init(faces: [Face], width: Float?, height: Float?, protrusion: Float?) {
@@ -68,6 +76,11 @@ nonisolated public extension ApplianceOpening {
         public var faceBand: Float = 0.02
         /// 장 앞면 기울기를 처음 맞출 때 쓰는 봉우리 둘레(±m)
         public var tiltWindow: Float = 0.05
+        /// 가전 끝을 따라 이 길이로 나눠 칸마다 장인지 본다(m). 옆 장이 아래만 장이고 위는 거울·물건일 수 있다
+        public var band: Float = 0.30
+        public var minBandPoints = 30
+        /// 칸마다 찾은 장 앞면이 이 안에 있으면 같은 장으로 묶는다(m)
+        public var bandMerge: Float = 0.03
         public var minFacePoints = 60
         /// 가전 끝에서 이만큼 떨어진 곳(틈·가전 옆면·윗면이 섞이지 않는 곳)의 점 중
         /// `minFaceShare` 이상이 한 면에 있어야 장 앞면으로 본다
@@ -124,7 +137,12 @@ nonisolated public extension ApplianceOpening {
             guard let pts = side[s] else { continue }
             let edgeZ = frontAt(s == .left ? -hw : s == .right ? hw : 0)
             let setbacks = pts.map { (t: $0.t, u: $0.u, s: edgeZ - $0.z) }.filter { o.setbackRange.contains($0.s) }
-            guard let face = face(s, setbacks, options: o) else { continue }
+            guard let picked = pickBands(setbacks, options: o), var face = face(s, picked.points, options: o) else { continue }
+            face.along = picked.along
+            if s == .left || s == .right, let floorHeight {
+                let base = fc.y - floorHeight
+                face.heightAboveFloor = (picked.along.lowerBound + base)...(picked.along.upperBound + base)
+            }
             faces.append(face)
         }
         guard !faces.isEmpty else { return nil }
@@ -145,28 +163,54 @@ nonisolated public extension ApplianceOpening {
     }
 
     /// 한쪽 점들에서 장 앞면(가장 빽빽한 깊이)과 그 끝을 찾는다
+    /// 가전 끝을 따라 칸으로 나눠, 한 면으로 모인 칸(장)만 남긴다. 깊이가 같은 칸끼리 묶어 점이 가장 많은 무리.
+    private static func pickBands(_ pts: [(t: Float, u: Float, s: Float)], options o: Options)
+        -> (points: [(t: Float, u: Float, s: Float)], along: ClosedRange<Float>)? {
+        guard let lo = pts.map(\.u).min(), let hi = pts.map(\.u).max() else { return nil }
+        let n = max(1, Int(((hi - lo) / o.band).rounded(.up)))
+        var bands = [[(t: Float, u: Float, s: Float)]](repeating: [], count: n)
+        for p in pts { bands[min(n - 1, Int((p.u - lo) / o.band))].append(p) }
+        var good: [(index: Int, center: Float, count: Int)] = []
+        for (i, band) in bands.enumerated() {
+            let outer = band.filter { $0.t >= o.shareFrom }
+            guard outer.count >= o.minBandPoints, let c = peak(outer.map(\.s), options: o) else { continue }
+            let on = outer.filter { abs($0.s - c) <= o.faceBand }.count
+            if Float(on) >= o.minFaceShare * Float(outer.count) { good.append((i, c, outer.count)) }
+        }
+        let groups = good.map { seed in good.filter { abs($0.center - seed.center) <= o.bandMerge } }
+        guard let best = groups.max(by: { $0.reduce(0) { $0 + $1.count } < $1.reduce(0) { $0 + $1.count } }),
+              let first = best.map(\.index).min(), let last = best.map(\.index).max() else { return nil }
+        let keep = Set(best.map(\.index))
+        let points = bands.enumerated().filter { keep.contains($0.offset) }.flatMap(\.element)
+        let along = (lo + Float(first) * o.band)...min(hi, lo + Float(last + 1) * o.band)
+        return (points, along)
+    }
+
+    /// 1cm 칸으로 가장 빽빽한 깊이
+    private static func peak(_ values: [Float], options o: Options) -> Float? {
+        let lo = o.setbackRange.lowerBound
+        let n = Int(((o.setbackRange.upperBound - lo) / o.bin).rounded(.up))
+        var hist = [Int](repeating: 0, count: n)
+        for v in values { hist[min(n - 1, max(0, Int((v - lo) / o.bin)))] += 1 }
+        let smooth = (0..<n).map { k in hist[max(0, k - 1)...min(n - 1, k + 1)].reduce(0, +) }
+        guard let k = smooth.indices.max(by: { smooth[$0] < smooth[$1] }), smooth[k] > 0 else { return nil }
+        return lo + (Float(k) + 0.5) * o.bin
+    }
+
     /// 장 앞면은 가전 앞면과 몇 도 틀어져 있을 수 있다(실측: 냉장고 위 장 5°). 끝을 따라 기울기를 맞춘 뒤
     /// 가전 가운데(u = 0)에서의 값을 쓴다.
     private static func face(_ side: Side, _ pts: [(t: Float, u: Float, s: Float)], options o: Options) -> Face? {
         let outer = pts.filter { $0.t >= o.shareFrom }
         guard outer.count >= o.minFacePoints else { return nil }
-        let lo = o.setbackRange.lowerBound
-        let n = Int(((o.setbackRange.upperBound - lo) / o.bin).rounded(.up))
-        var hist = [Int](repeating: 0, count: n)
-        for p in outer { hist[min(n - 1, max(0, Int((p.s - lo) / o.bin)))] += 1 }
-        let smooth = (0..<n).map { k in hist[max(0, k - 1)...min(n - 1, k + 1)].reduce(0, +) }
-        guard let peak = smooth.indices.max(by: { smooth[$0] < smooth[$1] }) else { return nil }
-        let center = lo + (Float(peak) + 0.5) * o.bin
-        // 봉우리 둘레(±tiltWindow)로 기울기를 맞추고, 맞춘 면 ±faceBand로 다시 맞춘다
-        var line = fitLine(outer.filter { abs($0.s - center) <= o.tiltWindow }.map { (x: $0.u, z: $0.s) })
-        guard let first = line else { return nil }
-        line = fitLine(outer.filter { abs($0.s - (first.0 * $0.u + first.1)) <= o.faceBand }.map { (x: $0.u, z: $0.s) })
-        guard let (a, b) = line else { return nil }
-        func onFace(_ p: (t: Float, u: Float, s: Float)) -> Bool { abs(p.s - (a * p.u + b)) <= o.faceBand }
+        guard let center = peak(outer.map(\.s), options: o) else { return nil }
+        // 봉우리 둘레(±tiltWindow)로 장 앞면을 맞추고, 맞춘 면 ±faceBand로 다시 맞춘다.
+        // 장 앞면은 끝을 따라(u)도, 가전에서 멀어지며(t)도 기울 수 있다
+        guard let first = fitPlane(outer.filter { abs($0.s - center) <= o.tiltWindow }) else { return nil }
+        guard let plane = fitPlane(outer.filter { abs($0.s - first.at($0.t, $0.u)) <= o.faceBand }) else { return nil }
+        func onFace(_ p: (t: Float, u: Float, s: Float)) -> Bool { abs(p.s - plane.at(p.t, p.u)) <= o.faceBand }
         let onOuter = outer.filter(onFace).count
         guard onOuter >= o.minFacePoints, Float(onOuter) >= o.minFaceShare * Float(outer.count) else { return nil }
         let on = pts.filter(onFace)
-        let setback = b
 
         // 장 끝: 가전 쪽부터 칸을 보며 장 앞면 점이 충분히 빽빽해지는 첫 칸
         let m = Int((o.reach / o.bin).rounded(.up))
@@ -175,8 +219,41 @@ nonisolated public extension ApplianceOpening {
         let filled = counts.filter { $0 > 0 }.sorted()
         guard !filled.isEmpty else { return nil }
         let need = max(1, Int(Float(filled[filled.count / 2]) * o.edgeDensity))
-        guard let first = counts.firstIndex(where: { $0 >= need }) else { return nil }
-        return Face(side: side, setback: setback, gap: Float(first) * o.bin, points: on.count)
+        guard let edge = counts.firstIndex(where: { $0 >= need }) else { return nil }
+        let gap = Float(edge) * o.bin
+        // 튀어나온 길이는 장 끝(가전 바로 옆), 가전 가운데 높이·가로에서
+        return Face(side: side, setback: plane.at(gap, 0), gap: gap, points: on.count)
+    }
+
+    /// s = b + a_t·t + a_u·u. 한 방향으로 안 퍼졌으면 그 방향 기울기는 0
+    private struct Plane {
+        var b: Float, at_: Float, au: Float
+        func at(_ t: Float, _ u: Float) -> Float { b + at_ * t + au * u }
+    }
+
+    private static func fitPlane(_ v: [(t: Float, u: Float, s: Float)]) -> Plane? {
+        guard v.count >= 10 else { return nil }
+        let n = Float(v.count)
+        let mt = v.reduce(0) { $0 + $1.t } / n, mu = v.reduce(0) { $0 + $1.u } / n, ms = v.reduce(0) { $0 + $1.s } / n
+        var ctt: Float = 0, cuu: Float = 0, ctu: Float = 0, cts: Float = 0, cus: Float = 0
+        for p in v {
+            let dt = p.t - mt, du = p.u - mu, ds = p.s - ms
+            ctt += dt * dt; cuu += du * du; ctu += dt * du; cts += dt * ds; cus += du * ds
+        }
+        let spreadT = ctt / n > 0.0025, spreadU = cuu / n > 0.0025 // 표준편차 5cm 넘게 퍼져야 기울기를 잰다
+        var a_t: Float = 0, a_u: Float = 0
+        if spreadT, spreadU {
+            let det = ctt * cuu - ctu * ctu
+            if abs(det) > 1e-9 {
+                a_t = (cts * cuu - cus * ctu) / det
+                a_u = (cus * ctt - cts * ctu) / det
+            }
+        } else if spreadT {
+            a_t = cts / ctt
+        } else if spreadU {
+            a_u = cus / cuu
+        }
+        return Plane(b: ms - a_t * mt - a_u * mu, at_: a_t, au: a_u)
     }
 
     /// z = a·x + b. 두 번 맞춰 다른 면(손잡이 등) 점은 뺀다

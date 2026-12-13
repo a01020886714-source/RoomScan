@@ -166,7 +166,10 @@ nonisolated public enum ApplianceBay {
         func frontD(at point: SIMD3<Float>) -> Float { line.0 * simd_dot(point - wc, wall.axis) + line.1 }
         let sides = object.opening?.faces ?? []
         let leftRight = sides.filter { $0.side == .left || $0.side == .right }
-        let used = leftRight.isEmpty ? sides : leftRight
+        // 양옆이 같은 장 줄이면 둘 다(가운데 깊이), 깊이가 다르면(키 큰 장 / 낮은 수납장) 섞지 않고 점이 많은 쪽
+        let candidates = leftRight.isEmpty ? sides : leftRight
+        let sameLine = candidates.count == 2 && abs(candidates[0].setback - candidates[1].setback) <= 0.02
+        let used = sameLine ? candidates : candidates.max { $0.points < $1.points }.map { [$0] } ?? []
         let frontFrom: BayDepth.FrontSource = used.isEmpty ? .applianceFront : .surround
         // 장 앞면 깊이: 그쪽 가전 앞면 끝 깊이 − 튀어나온 길이(장 앞면은 가전 끝 옆에 있다)
         let fronts: [Float] = used.isEmpty ? [median(face.map(\.d))] : used.map { side in

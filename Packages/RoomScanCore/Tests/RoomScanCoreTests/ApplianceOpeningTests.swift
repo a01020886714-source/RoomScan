@@ -90,6 +90,28 @@ struct ApplianceOpeningTests {
         #expect(o.width == nil)
     }
 
+    @Test("오른쪽이 아래는 수납장, 위는 거울·물건이면 수납장 높이만 장으로 쓴다(실제 부엌)")
+    func lowerCabinetOnly() throws {
+        // 오른쪽: 바닥~90cm 수납장(냉장고 앞면보다 17cm 안쪽, 틈 4cm), 그 위는 거울 반사·물건으로 들쭉날쭉
+        let right = plane(x: 0.50...0.85, y: 0.05...0.9) { _, _ in 0.63 }
+            + clutter(x: 0.47...0.85, y: 0.95...1.8, z: 0.30...0.62)
+        let o = try #require(measure(fridgeFront + plane(x: -1.0...(-0.51), y: 0.05...2.3) { _, _ in 0.69 }
+                                     + right + upperCabinet()))
+        let r = try #require(o.face(.right))
+        #expect(abs(r.setback - 0.17) <= 0.01 && abs(r.gap - 0.04) <= 0.015)
+        let h = try #require(r.heightAboveFloor)
+        #expect(h.lowerBound < 0.2 && h.upperBound > 0.75 && h.upperBound < 1.1)
+        #expect(abs((o.face(.left)?.setback ?? 0) - 0.11) <= 0.01)
+        #expect(abs((o.width ?? 0) - 1.01) <= 0.03)
+        // 자리 깊이는 깊이가 다른 두 장을 섞지 않는다(점이 많은 왼쪽 키 큰 장: 80 − 11 = 69cm)
+        var wall = matrix_identity_float4x4
+        wall.columns.3 = SIMD4(0, 1.2, 0, 1)
+        let structure = [StructurePrimitive(kind: .wall, category: "wall", transform: wall, dimensions: SIMD3(3, 2.4, 0))]
+        let bay = try #require(ApplianceBay.annotate([fridge()], points: fridgeFront + plane(x: -1.0...(-0.51), y: 0.05...2.3) { _, _ in 0.69 }
+                                                     + right + upperCabinet(), structure: structure, floorHeight: 0)[0].bay)
+        #expect(abs(bay.depth - 0.69) <= 0.01)
+    }
+
     @Test("빌트인처럼 장과 같은 면이면 튀어나온 길이 0, 틈 0")
     func flush() throws {
         let o = try #require(measure(plane(x: -1.0...0.9, y: 0.02...2.3) { _, _ in 0.80 }))
