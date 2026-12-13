@@ -53,6 +53,11 @@ nonisolated public enum ApplianceFront {
         public var window: Float = 0.25
         /// 앞면 평면 두께(±m)
         public var planeBand: Float = 0.04
+        /// 윤곽(튀어나온 앞면)으로 가로 끝을 찾을 때 쓰는 앞면 평면 두께(±m). 먼 쪽 끝 너머 뒤 장을 비스듬히 본
+        /// 깊이 칸은 앞면과 뒤 장 사이 깊이로 찍혀 끝 바깥으로 끌려 나온다(띠 두께 × 비스듬한 정도).
+        /// 실측 8건: ±4cm → ±2cm에서 냉장고 가로가 0–3cm 줄고 늘어난 적 없음. 밝기로 잴 때(같은 면의 오븐)는
+        /// 좁히면 오히려 흔들려(61→63, 62→66) 그대로 둔다
+        public var edgeBand: Float = 0.02
         /// 경계를 찾는 칸 크기(m)
         public var bin: Float = 0.01
         /// 앞면 평면에 이보다 점이 적으면 재지 않는다
@@ -136,6 +141,7 @@ nonisolated public enum ApplianceFront {
         }
         let face = local.filter { abs($0.p.z - plane) <= o.planeBand }
         guard face.count >= o.minPoints else { return nil }
+        let outlineFace = o.edgeBand >= o.planeBand ? face : face.filter { abs($0.p.z - plane) <= o.edgeBand }
 
         let coreX = -half.x * 0.5...half.x * 0.5
         let coreY = -half.y * 0.5...half.y * 0.5
@@ -167,7 +173,7 @@ nonisolated public enum ApplianceFront {
         }
         if xr == nil || yr == nil {
             method = .outline
-            xr = run(face.filter { coreY.contains($0.p.y) }.map { ($0.p.x, true) },
+            xr = run(outlineFace.filter { coreY.contains($0.p.y) }.map { ($0.p.x, true) },
                      span: -lim.x...lim.x, core: coreX, options: o, density: o.outlineDensity)
             yr = run(face.filter { coreX.contains($0.p.x) }.map { ($0.p.y, true) },
                      span: -lim.y...lim.y, core: coreY, options: o, density: proud ? o.proudDensity : o.outlineDensity)

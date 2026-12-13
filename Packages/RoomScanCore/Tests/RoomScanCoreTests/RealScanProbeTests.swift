@@ -137,4 +137,154 @@ struct RealScanProbeTests {
             }
         }
     }
+
+    /// 프레임마다 냉장고(튀어나온 앞면) 가로 끝을 따로 재고 카메라 거리·각도와 같이 출력한다.
+    /// 깊이 지도가 앞쪽 물체를 둘레로 번지게 하면(앞 물체 부풀기) 멀수록 끝이 바깥으로 나간다.
+    @Test("앞면 끝 프레임별", .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
+    func edgePerFrame() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects,
+                  let data = try? Data(contentsOf: loaded.packageURL.appending(path: SmearReplay.fileName)),
+                  let frames = try? SmearReplay.decode(data) else { continue }
+            let measured = ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight)
+            for o in measured where o.category == "refrigerator" {
+                guard let f = o.front else { continue }
+                let yaw = (f.yawDegrees ?? 0) * .pi / 180
+                let c = cos(yaw), sn = sin(yaw)
+                let inv = o.transform.inverse
+                // 상자 로컬 → 돌린 좌표(앞면 측정과 같게)
+                func rot(_ w: SIMD3<Float>) -> SIMD3<Float> {
+                    let l = inv.transformPoint(w)
+                    return SIMD3(l.x * c + l.z * sn, l.y, -l.x * sn + l.z * c)
+                }
+                let planeR = -f.center.x * sn + f.plane * c
+                let cxR = f.center.x * c + f.plane * sn
+                let lo0 = cxR - f.width / 2, hi0 = cxR + f.width / 2
+                print(String(format: "[edge] %@ fridge 전체 %.1f (%.1f…%.1f) plane %.3f", String(meta.id.uuidString.prefix(8)),
+                             f.width * 100, lo0 * 100, hi0 * 100, planeR))
+                var rows: [(Float, Float, Float, Float, Float)] = []
+                for fr in frames {
+                    let cam = rot(fr.origin)
+                    let pts = fr.points.map(rot).filter {
+                        abs($0.z - planeR) <= 0.04 && abs($0.y - f.center.y) <= f.height * 0.3
+                    }
+                    guard pts.count >= 200 else { continue }
+                    // 1cm 칸, 가운데에서 바깥으로 3칸 넘게 비면 끝
+                    let bin: Float = 0.01
+                    var occ = Set<Int>()
+                    for p in pts { occ.insert(Int(((p.x - cxR) / bin).rounded(.down))) }
+                    func walk(_ dir: Int) -> Float? {
+                        var k = 0, last = 0, gap = 0
+                        while gap <= 3 && abs(k) < 80 {
+                            if occ.contains(k) { last = k; gap = 0 } else { gap += 1 }
+                            k += dir
+                        }
+                        guard abs(k) < 80 else { return nil }
+                        return Float(dir > 0 ? last + 1 : last) * bin + cxR
+                    }
+                    guard let l = walk(-1), let r = walk(1) else { continue }
+                    let dist = cam.z - planeR
+                    rows.append((dist, cam.x - cxR, l, r, Float(pts.count)))
+                }
+                for (d, x, l, r, n) in rows {
+                    print(String(format: "[edge]   거리 %.2f 옆 %+.2f 왼끝 %+.1f 오른끝 %+.1f 가로 %.1f 점 %.0f",
+                                 d, x, (l - lo0) * 100, (r - hi0) * 100, (r - l) * 100, n))
+                }
+                // 거리 구간별 평균 가로
+                for band in [(0.0, 1.0), (1.0, 1.5), (1.5, 2.0), (2.0, 3.0), (3.0, 9.0)] as [(Float, Float)] {
+                    let sel = rows.filter { $0.0 >= band.0 && $0.0 < band.1 }
+                    guard !sel.isEmpty else { continue }
+                    let w = sel.map { ($0.3 - $0.2) * 100 }.sorted()
+                    print(String(format: "[edge]   거리 %.1f–%.1f m: %d프레임 가로 중앙 %.1f (왼끝 %+.1f 오른끝 %+.1f)", band.0, band.1,
+                                 sel.count, w[w.count / 2],
+                                 ApplianceFront.median(sel.map { ($0.2 - lo0) * 100 }), ApplianceFront.median(sel.map { ($0.3 - hi0) * 100 })))
+                }
+            }
+        }
+    }
+
+    /// 가로 끝 평면 두께별 냉장고·오븐 앞면 가로·높이(사양 냉장고 91.2×178.5, 오븐 59.5×45.9)
+    @Test("가로 끝 두께 비교", .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
+    func edgeBandSweep() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        let bands: [Float] = [0.04, 0.03, 0.025, 0.02, 0.015, 0.01]
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects, !loaded.points.isEmpty else { continue }
+            for o in file.all where o.category == "refrigerator" || o.category == "oven" {
+                var line = "[band] \(meta.id.uuidString.prefix(8)) \(o.category)"
+                for b in bands {
+                    var opt = ApplianceFront.Options()
+                    opt.edgeBand = b
+                    if let f = ApplianceFront.measure(o, points: loaded.points, floorHeight: file.floorHeight, options: opt) {
+                        line += String(format: " | ±%.1f: %.0f×%.0f %@", b * 100, f.width * 100, f.height * 100, f.method == .contrast ? "c" : "o")
+                    } else {
+                        line += String(format: " | ±%.1f: -", b * 100)
+                    }
+                }
+                print(line)
+            }
+        }
+    }
+
+    /// 프레임 기록의 점을 모두 쌓아(같은 자리 여러 번 = 여러 점) 가로 방향 밀도를 보고, 가운데 밀도의 몇 %에서 끝을 잡으면
+    /// 사양과 맞는지 본다. 저장된 점(1cm 칸마다 한 점)으로 같은 문턱을 쓴 값도 같이 출력한다.
+    @Test("가로 끝 누적 밀도", .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
+    func edgeDensity() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects,
+                  let data = try? Data(contentsOf: loaded.packageURL.appending(path: SmearReplay.fileName)),
+                  let frames = try? SmearReplay.decode(data) else { continue }
+            let measured = ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight)
+            for o in measured where o.category == "refrigerator" || o.category == "oven" {
+                guard let f = o.front else { continue }
+                let yaw = (f.yawDegrees ?? 0) * .pi / 180
+                let c = cos(yaw), sn = sin(yaw)
+                let inv = o.transform.inverse
+                func rot(_ w: SIMD3<Float>) -> SIMD3<Float> {
+                    let l = inv.transformPoint(w)
+                    return SIMD3(l.x * c + l.z * sn, l.y, -l.x * sn + l.z * c)
+                }
+                let planeR = -f.center.x * sn + f.plane * c
+                let cxR = f.center.x * c + f.plane * sn
+                let bin: Float = 0.005
+                func profile(_ pts: [SIMD3<Float>], band: Float) -> [Int: Int] {
+                    var h: [Int: Int] = [:]
+                    for p in pts where abs(p.z - planeR) <= band && abs(p.y - f.center.y) <= f.height * 0.3 {
+                        h[Int(((p.x - cxR) / bin).rounded(.down)), default: 0] += 1
+                    }
+                    return h
+                }
+                func edges(_ h: [Int: Int], _ t: Float) -> (Float, Float)? {
+                    let core = (-Int(f.width * 0.25 / bin)...Int(f.width * 0.25 / bin)).map { h[$0] ?? 0 }.sorted()
+                    let ref = Float(core[core.count / 2])
+                    guard ref > 0 else { return nil }
+                    // 3칸 평균
+                    func d(_ k: Int) -> Float { Float((h[k - 1] ?? 0) + (h[k] ?? 0) + (h[k + 1] ?? 0)) / 3 }
+                    var r = 0; while d(r + 1) >= ref * t && r < 200 { r += 1 }
+                    var l = 0; while d(l - 1) >= ref * t && l > -200 { l -= 1 }
+                    return (Float(l) * bin, Float(r + 1) * bin)
+                }
+                let raw = frames.flatMap { $0.points.map(rot) }
+                let saved = loaded.points.map { rot($0.position) }
+                for band in [0.04, 0.02] as [Float] {
+                    let hr = profile(raw, band: band), hs = profile(saved, band: band)
+                    var line = String(format: "[dens] %@ %@ 띠±%.0f 현재 %.1f |", String(meta.id.uuidString.prefix(8)), o.category, band * 100, f.width * 100)
+                    for t in [0.2, 0.3, 0.4, 0.5, 0.6] as [Float] {
+                        let a = edges(hr, t), b = edges(hs, t)
+                        line += String(format: " %.0f%%: 누적 %.1f 저장 %.1f |", t * 100,
+                                       a.map { ($0.1 - $0.0) * 100 } ?? -1, b.map { ($0.1 - $0.0) * 100 } ?? -1)
+                    }
+                    print(line)
+                }
+            }
+        }
+    }
 }
