@@ -99,6 +99,8 @@ nonisolated public enum ApplianceCandidate {
 
     static func hint(for obj: LayeredObject, sightings: [TextSighting], points: [ScanPoint],
                      floorHeight: Float?, options o: Options) -> ApplianceHint? {
+        // 소형 가전 브랜드(밥솥 등)는 빌트인 가전 근거가 아니다
+        let sightings = sightings.filter { !($0.kind == .brand && ProductText.smallApplianceBrands.contains($0.text)) }
         let words = sightings.filter { $0.kind == .brand || $0.kind == .series }
         guard !words.isEmpty else { return nil }
         var reasons: [ApplianceHint.Reason] = []

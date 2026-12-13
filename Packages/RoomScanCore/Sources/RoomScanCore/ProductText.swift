@@ -79,6 +79,10 @@ nonisolated public enum ProductText {
         "TCL": "TCL", "CARRIER": "CARRIER", "캐리어": "CARRIER", "DYSON": "DYSON",
     ]
 
+    /// 소형 가전만 만드는 브랜드(밥솥·정수기·청소기). 장 안에서 읽혀도 빌트인 대형 가전의 근거로 쓰지 않는다
+    /// (밥솥장 안의 쿠쿠 밥솥 등)
+    public static let smallApplianceBrands: Set<String> = ["CUCKOO", "CUCHEN", "COWAY", "DYSON"]
+
     /// 제품군(표기 → 정규 이름). 모델을 좁히는 데 쓴다
     static let series: [String: String] = [
         "DIOS": "DIOS", "디오스": "DIOS", "OBJET": "OBJET", "OBJETCOLLECTION": "OBJET", "오브제": "OBJET",
@@ -192,13 +196,18 @@ nonisolated public enum ProductText {
     }
 
     /// 글자 주인: 가전 상자가 먼저(가전과 위 장 상자가 겹치는 일이 많다), 가전에 안 걸리면 수납장.
-    /// 수납장 위에서는 브랜드·제품군만 받는다. 모델명처럼 생긴 글자는 공유기 라벨·일련번호일 수 있다
+    /// 수납장 위에서는 브랜드·제품군만 받는다. 모델명처럼 생긴 글자는 공유기 라벨·일련번호일 수 있다.
+    /// 수납장은 높이로는 여유를 두지 않는다: 하부장 위(조리대)의 밥솥, 상부장 아래의 전자레인지 글자는
+    /// 장에 들어 있는 가전이 아니라 장 위·아래에 놓인 물건이다
     static func carrier(of s: TextSighting, in objects: [LayeredObject], margin: Float) -> LayeredObject? {
         let p = s.position
         let appliances = objects.filter(\.isAppliance)
         if let i = owner(of: p, in: appliances, margin: margin) { return appliances[i] }
         guard s.kind != .model else { return nil }
-        let storage = objects.filter { carriesText($0) && !$0.isAppliance }
+        let storage = objects.filter { o in
+            guard carriesText(o), !o.isAppliance else { return false }
+            return abs(o.transform.inverse.transformPoint(p).y) <= o.dimensions.y / 2
+        }
         return owner(of: p, in: storage, margin: margin).map { storage[$0] }
     }
 

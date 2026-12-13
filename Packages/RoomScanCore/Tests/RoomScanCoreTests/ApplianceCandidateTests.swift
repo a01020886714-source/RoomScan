@@ -128,6 +128,27 @@ struct ApplianceCandidateTests {
         #expect(out[1].readText == nil)
     }
 
+    @Test("조리대 위 밥솥(하부장 윗면보다 위)의 글자는 수납장 것이 아니다")
+    func riceCookerOnCounter() {
+        // 하부장 가로 120 · 높이 88, 밥솥 글자는 바닥에서 100cm(장 윗면 12cm 위, 상자 여유 15cm 안)
+        let base = helper.object("storage", center: SIMD3(1, 0.44, 0.5), size: SIMD3(1.2, 0.88, 0.6))
+        let text = [sighting("CUCKOO", .brand, on: base, at: SIMD3(0, 0.56, 0.1)),
+                    sighting("LG", .brand, on: base, at: SIMD3(0.3, 0.56, 0.1))]
+        #expect(ProductText.keepOnAppliances(text, objects: [base]).isEmpty)
+        #expect(ApplianceCandidate.annotate([base], sightings: text, points: [], floorHeight: 0)[0].applianceHint == nil)
+    }
+
+    @Test("밥솥장 안 쿠쿠 글자: 글자는 남기지만 빌트인 가전 근거로는 쓰지 않는다")
+    func riceCookerInCabinet() {
+        let (cabinet, _) = tallCabinetWithOven(darkDoor: false)
+        let text = [sighting("CUCKOO", .brand, on: cabinet, at: SIMD3(0, 0.29, 0.30))]
+        #expect(ProductText.keepOnAppliances(text, objects: [cabinet]).count == 1)
+        let out = ApplianceCandidate.annotate(ProductText.annotate([cabinet], sightings: text), sightings: text,
+                                              points: [], floorHeight: 0)
+        #expect(out[0].readText?.brands.first?.text == "CUCKOO")
+        #expect(out[0].applianceHint == nil)
+    }
+
     @Test("하우스트윈 파일: 후보는 unknowns에 알리고 appliances에는 넣지 않는다")
     func sidecar() throws {
         let (cabinet, pts) = tallCabinetWithOven()
