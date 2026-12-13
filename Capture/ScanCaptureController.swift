@@ -535,16 +535,8 @@ final class ScanCaptureController {
         diag.frameAgeMs = frameAgeLatency.summary()
         diag.mainTickMs = tickLatency.summary()
         diag.angularSpeedDegPerSec = angularSpeedRecorder.summary()
+        let (objects, text) = await Self.measureObjects(analysis: analysis, structure: structure, sightings: textSightings)
         diag.postProcessingSeconds = Self.milliseconds(clock.now - postStart) / 1000
-
-        let classified = ApplianceBay.annotate(
-            ApplianceFront.annotate(
-                ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
-                points: analysis.points, floorHeight: analysis.floorHeight),
-            points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
-        // 가전 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
-        let text = ProductText.keepOnAppliances(textSightings, objects: classified)
-        let objects = ProductText.annotate(classified, sightings: text)
         diag.textReads = textReads
         diag.textReadMs = textLatency.summary()
         diag.textSightingsRead = textSightings.count
@@ -611,6 +603,23 @@ final class ScanCaptureController {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// 물체 층 나누기 → 가전 앞면·자리 깊이·장 입구 → 제품 글자 → 가전 후보. 점을 여러 번 훑으니 메인 밖에서
+    @concurrent
+    nonisolated static func measureObjects(analysis: AnalysisResult, structure: [StructurePrimitive],
+                                           sightings: [TextSighting]) async -> ([LayeredObject], [TextSighting]) {
+        let classified = ApplianceBay.annotate(
+            ApplianceFront.annotate(
+                ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+                points: analysis.points, floorHeight: analysis.floorHeight),
+            points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
+        // 가전·수납장 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
+        let text = ProductText.keepOnAppliances(sightings, objects: classified)
+        // 수납장 위에서 가전 글자를 읽었으면 가전일 수 있다고 표시한다(빌트인 오븐을 수납장으로 본 경우)
+        let objects = ApplianceCandidate.annotate(ProductText.annotate(classified, sightings: text), sightings: text,
+                                                  points: analysis.points, floorHeight: analysis.floorHeight)
+        return (objects, text)
     }
 
     @concurrent

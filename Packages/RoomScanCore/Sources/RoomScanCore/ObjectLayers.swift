@@ -60,13 +60,15 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
     public var bay: BayDepth?
     /// 가전이 들어 있는 장 입구(둘레 장 앞면·옆 틈·튀어나온 길이). 둘레 장을 못 찾으면 nil
     public var opening: ApplianceOpening?
+    /// RoomPlan 수납장인데 가전 글자를 읽어 가전일 수 있다는 근거(수납장만). 없으면 nil
+    public var applianceHint: ApplianceHint?
 
     public init(id: String, source: ObjectSource, category: String, confidence: String = "",
                 layer: ObjectLayer, decidedBy: LayerDecision = .rule, reason: String,
                 transform: simd_float4x4, dimensions: SIMD3<Float>,
                 bottomAboveFloor: Float? = nil, topAboveFloor: Float? = nil, pointCount: Int? = nil,
                 front: FrontMeasure? = nil, readText: ReadText? = nil, bay: BayDepth? = nil,
-                opening: ApplianceOpening? = nil) {
+                opening: ApplianceOpening? = nil, applianceHint: ApplianceHint? = nil) {
         self.id = id
         self.source = source
         self.category = category
@@ -83,6 +85,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         self.readText = readText
         self.bay = bay
         self.opening = opening
+        self.applianceHint = applianceHint
     }
 
     public var center: SIMD3<Float> { transform.translation }
@@ -97,7 +100,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
 
     enum CodingKeys: String, CodingKey {
         case id, source, category, confidence, layer, decidedBy, reason, transform, dimensions
-        case bottomAboveFloor, topAboveFloor, pointCount, front, readText, bay, opening
+        case bottomAboveFloor, topAboveFloor, pointCount, front, readText, bay, opening, applianceHint
     }
 
     public init(from decoder: any Decoder) throws {
@@ -122,6 +125,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         readText = try c.decodeIfPresent(ReadText.self, forKey: .readText)
         bay = try c.decodeIfPresent(BayDepth.self, forKey: .bay)
         opening = try c.decodeIfPresent(ApplianceOpening.self, forKey: .opening)
+        applianceHint = try c.decodeIfPresent(ApplianceHint.self, forKey: .applianceHint)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -142,6 +146,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         try c.encodeIfPresent(readText, forKey: .readText)
         try c.encodeIfPresent(bay, forKey: .bay)
         try c.encodeIfPresent(opening, forKey: .opening)
+        try c.encodeIfPresent(applianceHint, forKey: .applianceHint)
     }
 }
 

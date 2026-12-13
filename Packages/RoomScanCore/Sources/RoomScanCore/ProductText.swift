@@ -4,7 +4,8 @@ import simd
 /// 스캔 중 카메라 영상에서 읽은 제품 글자 한 번(브랜드·제품군·모델명).
 ///
 /// 개인정보: 브랜드·제품군 사전에 있거나 모델명처럼 생긴 낱말만 남기고 나머지 글자는 읽은 즉시 버린다.
-/// 저장할 때는 가전 상자 위에서 읽은 것만 남긴다(`keepOnAppliances`). 영상은 저장하지 않는다.
+/// 저장할 때는 가전·수납장 상자 위에서 읽은 것만 남긴다(`keepOnAppliances`). 영상은 저장하지 않는다.
+/// 수납장 위 글자는 RoomPlan이 빌트인 가전을 수납장으로 잘못 나눴을 때 가전 후보를 찾는 근거다.
 nonisolated public struct TextSighting: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         case brand, series, model
@@ -185,24 +186,39 @@ nonisolated public enum ProductText {
         return best?.0
     }
 
-    /// 저장 전에 가전 위에서 읽은 글자만 남긴다(공유기 비밀번호 같은 다른 글자가 남지 않게)
-    public static func keepOnAppliances(_ sightings: [TextSighting], objects: [LayeredObject],
-                                        margin: Float = 0.15) -> [TextSighting] {
-        let appliances = objects.filter(\.isAppliance)
-        return sightings.filter { owner(of: $0.position, in: appliances, margin: margin) != nil }
+    /// 글자를 붙일 수 있는 물체: 가전, 그리고 빌트인 가전이 숨어 있을 수 있는 RoomPlan 수납장
+    static func carriesText(_ o: LayeredObject) -> Bool {
+        o.isAppliance || (o.source == .roomPlan && o.category == "storage")
     }
 
-    /// 가전마다 읽은 글자를 모아 붙인다. 읽은 글자가 없으면 nil로 둔다
+    /// 글자 주인: 가전 상자가 먼저(가전과 위 장 상자가 겹치는 일이 많다), 가전에 안 걸리면 수납장.
+    /// 수납장 위에서는 브랜드·제품군만 받는다. 모델명처럼 생긴 글자는 공유기 라벨·일련번호일 수 있다
+    static func carrier(of s: TextSighting, in objects: [LayeredObject], margin: Float) -> LayeredObject? {
+        let p = s.position
+        let appliances = objects.filter(\.isAppliance)
+        if let i = owner(of: p, in: appliances, margin: margin) { return appliances[i] }
+        guard s.kind != .model else { return nil }
+        let storage = objects.filter { carriesText($0) && !$0.isAppliance }
+        return owner(of: p, in: storage, margin: margin).map { storage[$0] }
+    }
+
+    /// 저장 전에 가전 위 글자와 수납장 위 브랜드·제품군 글자만 남긴다(공유기 비밀번호 같은 다른 글자가 남지 않게).
+    /// 글자는 이미 브랜드·제품군 사전과 모델명 모양으로 거른 것뿐이다
+    public static func keepOnAppliances(_ sightings: [TextSighting], objects: [LayeredObject],
+                                        margin: Float = 0.15) -> [TextSighting] {
+        sightings.filter { carrier(of: $0, in: objects, margin: margin) != nil }
+    }
+
+    /// 가전·수납장마다 읽은 글자를 모아 붙인다. 읽은 글자가 없으면 nil로 둔다
     public static func annotate(_ objects: [LayeredObject], sightings: [TextSighting],
                                 margin: Float = 0.15) -> [LayeredObject] {
-        let appliances = objects.filter(\.isAppliance)
         var byOwner: [String: [TextSighting]] = [:]
         for s in sightings {
-            guard let i = owner(of: s.position, in: appliances, margin: margin) else { continue }
-            byOwner[appliances[i].id, default: []].append(s)
+            guard let o = carrier(of: s, in: objects, margin: margin) else { continue }
+            byOwner[o.id, default: []].append(s)
         }
         return objects.map { o in
-            guard o.isAppliance else { return o }
+            guard carriesText(o) else { return o }
             var u = o
             u.readText = byOwner[o.id].map(group)
             return u

@@ -166,6 +166,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             case applianceModel
             /// 장 입구 가로를 못 잼(양옆 장 끝 중 못 찾은 쪽이 있음)
             case applianceOpening
+            /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽어 가전일 수 있음(target은 수납장 id)
+            case applianceCandidate
             /// 벽을 거의 못 봄
             case wallUnseen
             /// 벽 일부 구간을 못 봄
@@ -207,6 +209,16 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         /// 이보다 짧은 벽(기둥 옆면 등)은 알리지 않는다
         public var minWallLength: Float = 0.5
         public init() {}
+    }
+
+    static func candidateMessage(_ obj: LayeredObject, _ hint: ApplianceHint) -> String {
+        var why = ["\(hint.texts.prefix(3).joined(separator: "·")) 글자를 읽음"]
+        if let f = hint.front {
+            why.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100))
+        }
+        let guess = hint.guess.map { " \(ObjectLayering.koreanName($0))일 수 있습니다." } ?? ""
+        return "\(ObjectLayering.koreanName(obj.category))(RoomPlan 분류)가 가전일 수 있음: \(why.joined(separator: ", "))." + guess
+            + " 확인 전에는 수납장으로 둡니다."
     }
 
     public static func make(scan: Scan, objects: [LayeredObject], walls: [WallEvidence], floorHeight: Float?,
@@ -277,6 +289,10 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                              scannedMM: size,
                              sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
                              bay: obj.bay.map(Bay.init), opening: obj.opening)
+        }
+        for obj in objects {
+            guard let hint = obj.applianceHint else { continue }
+            unknowns.append(Unknown(kind: .applianceCandidate, target: obj.id, message: Self.candidateMessage(obj, hint)))
         }
 
         let wallItems = walls.map { w in

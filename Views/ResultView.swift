@@ -144,7 +144,9 @@ final class ResultModel {
                 ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight),
                 points: a.points, structure: loaded.structure, floorHeight: a.floorHeight)
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
-                                       objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
+                                       objects: ApplianceCandidate.annotate(
+                                           ProductText.annotate(fronted, sightings: loaded.textSightings),
+                                           sightings: loaded.textSightings, points: a.points, floorHeight: a.floorHeight))
             do {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
@@ -171,7 +173,9 @@ final class ResultModel {
             ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor),
             points: loaded.points, structure: loaded.structure, floorHeight: floor)
         let file = ObjectLayerFile(floorHeight: floor,
-                                   objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
+                                   objects: ApplianceCandidate.annotate(
+                                       ProductText.annotate(fronted, sightings: loaded.textSightings),
+                                       sightings: loaded.textSightings, points: loaded.points, floorHeight: floor))
         if canWrite, loaded.objects != file {
             do {
                 metadata = try store.saveObjects(file, for: id)
@@ -365,7 +369,9 @@ struct ResultView: View {
     }
 
     private var selectedTitle: String {
-        selectedObjectID.flatMap(model.object).map { "\($0.displayName) · \($0.layer.title)" } ?? ""
+        selectedObjectID.flatMap(model.object).map {
+            "\($0.displayName)\($0.applianceHint == nil ? "" : "(가전일 수 있음)") · \($0.layer.title)"
+        } ?? ""
     }
 
     @ViewBuilder
@@ -378,6 +384,8 @@ struct ResultView: View {
                 let appliances = model.objects.filter(\.isAppliance).count
                 Text("가전 \(appliances)").foregroundStyle(.teal)
                 Text("가구 \(fixed.count - fixed.filter(\.isAppliance).count)").foregroundStyle(.purple)
+                let candidates = model.objects.filter { $0.applianceHint != nil }.count
+                if candidates > 0 { Text("가전 후보 \(candidates)").foregroundStyle(.teal.opacity(0.7)) }
                 Text("임시 \(model.objects(in: .temporary).count)").foregroundStyle(.yellow)
                 Text("확인 \(model.objects(in: .review).count)").foregroundStyle(.orange)
             }
@@ -643,11 +651,21 @@ extension LayeredObject {
         return parts.isEmpty ? nil : "읽은 글자: " + parts.joined(separator: " · ")
     }
 
+    /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽은 상자. 예: "가전일 수 있음: LG·DIOS 글자 · 어두운 앞면 60×46cm · 오븐?"
+    var hintText: String? {
+        guard let h = applianceHint else { return nil }
+        var parts = ["\(h.texts.prefix(3).joined(separator: "·")) 글자"]
+        if let f = h.front { parts.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100)) }
+        if let g = h.guess { parts.append("\(ObjectLayering.koreanName(g))?") }
+        return "가전일 수 있음: " + parts.joined(separator: " · ")
+    }
+
     /// 임시로 골랐지만 하우스트윈 파일에는 남는 기존 가전
     var isKeptAppliance: Bool { layer == .temporary && isAppliance }
 
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
+        if let hintText { lines.append(hintText) }
         if let frontText { lines.append(frontText) }
         if let openingText { lines.append(openingText) }
         if let bayText { lines.append(bayText) }
@@ -708,7 +726,14 @@ private struct ObjectLayerRow: View {
                         Text("가전").font(.caption2.weight(.semibold)).foregroundStyle(.teal)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .overlay(Capsule().stroke(.teal))
+                    } else if object.applianceHint != nil {
+                        Text("가전?").font(.caption2.weight(.semibold)).foregroundStyle(.teal)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .overlay(Capsule().stroke(.teal, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
                     }
+                }
+                if let hint = object.hintText {
+                    Text(hint).font(.caption.monospacedDigit()).foregroundStyle(.teal)
                 }
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {

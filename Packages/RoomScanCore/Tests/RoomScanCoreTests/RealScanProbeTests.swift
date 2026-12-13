@@ -39,6 +39,31 @@ struct RealScanProbeTests {
                 }
                 print("[probe]", line)
             }
+            // 가전 후보: 실제 가전을 수납장으로 바꿔 두고 규칙이 다시 찾는지 본다(RoomPlan이 빌트인을 수납장으로 본 경우 흉내)
+            let text = loaded.textSightings
+            for target in file.all where target.isAppliance && ApplianceFront.frontCategories.contains(target.category) {
+                let relabeled = file.all.map { o -> LayeredObject in
+                    guard o.id == target.id else { return o }
+                    var u = o
+                    u.category = "storage"
+                    return u
+                }
+                let start = Date()
+                let out = ApplianceCandidate.annotate(ProductText.annotate(relabeled, sightings: text), sightings: text,
+                                                      points: loaded.points, floorHeight: file.floorHeight)
+                let ms = Date().timeIntervalSince(start) * 1000
+                var line = "\(meta.id.uuidString.prefix(8)) \(target.category)→storage: "
+                if let h = out.first(where: { $0.id == target.id })?.applianceHint {
+                    line += "\(h.strength.rawValue) \(h.reasons.map(\.rawValue)) \(h.texts) guess=\(h.guess ?? "-")"
+                    if let f = h.front { line += String(format: " dark front %.1f×%.1f [%.0f–%.0fcm]", f.width * 100, f.height * 100,
+                                                        (f.bottomAboveFloor ?? 0) * 100, (f.topAboveFloor ?? 0) * 100) }
+                } else {
+                    line += "후보 아님"
+                }
+                let others = out.filter { $0.id != target.id && $0.applianceHint != nil }.map(\.category)
+                line += String(format: " | 다른 후보 %@ | %.0fms", others.description, ms)
+                print("[candidate]", line)
+            }
         }
     }
 }

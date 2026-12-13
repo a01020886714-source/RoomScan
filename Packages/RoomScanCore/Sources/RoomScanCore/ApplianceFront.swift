@@ -28,6 +28,8 @@ nonisolated public struct FrontMeasure: Codable, Sendable, Equatable {
     public var pointCount: Int
     /// 앞면이 RoomPlan 상자 앞면과 틀어진 각(도, y축). 맞춰 돌린 뒤 쟀다. 예전 파일에는 없다
     public var yawDegrees: Float?
+    /// 밝기로 쟀을 때 앞면이 둘레보다 어두운지(검은 유리 문 등). 윤곽으로 쟀거나 예전 파일이면 nil
+    public var darkerThanSurround: Bool?
 
     public init(width: Float, height: Float, bottomAboveFloor: Float?, topAboveFloor: Float?,
                 center: SIMD2<Float>, plane: Float, method: Method, pointCount: Int) {
@@ -129,6 +131,7 @@ nonisolated public enum ApplianceFront {
         let coreX = -half.x * 0.5...half.x * 0.5
         let coreY = -half.y * 0.5...half.y * 0.5
         var method = FrontMeasure.Method.outline
+        var darker: Bool?
         var xr: ClosedRange<Float>?
         var yr: ClosedRange<Float>?
 
@@ -146,6 +149,7 @@ nonisolated public enum ApplianceFront {
                 yr = run(face.filter { coreX.contains($0.p.x) }.map { ($0.p.y, inside($0.lum)) },
                          span: -lim.y...lim.y, core: coreY, options: o, density: o.contrastDensity)
                 method = .contrast
+                darker = darkInside
             }
         }
         if xr == nil || yr == nil {
@@ -177,6 +181,7 @@ nonisolated public enum ApplianceFront {
                              center: SIMD2(cx * c - plane * sn, (yr.lowerBound + yr.upperBound) / 2),
                              plane: cx * sn + plane * c, method: method, pointCount: face.count)
         m.yawDegrees = yaw * 180 / .pi
+        m.darkerThanSurround = method == .contrast ? darker : nil
         return m
     }
 
