@@ -16,6 +16,8 @@ nonisolated public struct ApplianceHint: Codable, Sendable, Equatable {
         case darkFront
         /// 글자는 못 읽었지만 어두운 앞면이 빌트인 표준 크기(가로 약 60cm의 오븐·식기세척기)
         case builtInSize
+        /// 기기 안 물체 탐지기가 여러 번 가전(오븐·냉장고·전자레인지)으로 봄
+        case detector
     }
 
     public enum Strength: String, Codable, Sendable {
@@ -85,9 +87,14 @@ nonisolated public enum ApplianceCandidate {
         return objects.map { obj in
             guard ProductText.carriesText(obj), !obj.isAppliance else { return obj }
             var u = obj
-            u.applianceHint = byOwner[obj.id].flatMap {
+            let textHint = byOwner[obj.id].flatMap {
                 hint(for: obj, sightings: $0, points: points, floorHeight: floorHeight, options: o)
-            } ?? builtInHint(for: obj, points: points, floorHeight: floorHeight, options: o).flatMap { h in
+            }
+            if let det = obj.detected, det.isConfirmed, det.kind == .appliance, det.label != "tvmonitor" {
+                u.applianceHint = detectorHint(det, text: textHint, for: obj, points: points, floorHeight: floorHeight, options: o)
+                return u
+            }
+            u.applianceHint = textHint ?? builtInHint(for: obj, points: points, floorHeight: floorHeight, options: o).flatMap { h in
                 // 그 어두운 앞면이 이미 RoomPlan 가전 상자 안이면(오븐 상자와 장 상자가 겹침) 따로 알리지 않는다
                 guard let f = h.front else { return h }
                 let c = obj.transform * SIMD4(f.center.x, f.center.y, f.plane, 1)
@@ -114,6 +121,29 @@ nonisolated public enum ApplianceCandidate {
         if front != nil { reasons.append(.darkFront) }
         return ApplianceHint(reasons: reasons, strength: front == nil ? .medium : .high, texts: texts,
                              guess: guess(front: front, box: obj, floorHeight: floorHeight), front: front)
+    }
+
+    /// 탐지기가 수납장 상자를 여러 번 가전으로 봤을 때. 글자 근거가 있으면 더하고, 없으면 앞면 전체에서
+    /// 가전 크기의 어두운 앞면을 찾아 더한다. 근거 두 가지 이상이면 높음
+    static func detectorHint(_ det: DetectedLabel, text: ApplianceHint?, for obj: LayeredObject, points: [ScanPoint],
+                             floorHeight: Float?, options o: Options) -> ApplianceHint {
+        let guess = ObjectDetection.labels[det.label]?.roomPlan ?? det.label
+        if var h = text {
+            h.reasons.append(.detector)
+            h.strength = .high
+            h.guess = guess
+            return h
+        }
+        let half = obj.dimensions / 2
+        var centers: [SIMD2<Float>] = []
+        for y in stride(from: -half.y, through: half.y, by: o.scanStep) {
+            for x in stride(from: -half.x, through: half.x, by: o.scanStep) { centers.append(SIMD2(x, y)) }
+        }
+        let dark = floorHeight == nil ? nil : search(obj, centers: centers, points: points, floorHeight: floorHeight, options: o) {
+            o.width.contains($0.width) && o.height.contains($0.height)
+        }
+        return ApplianceHint(reasons: dark == nil ? [.detector] : [.detector, .darkFront],
+                             strength: dark == nil ? .medium : .high, texts: [], guess: guess, front: dark)
     }
 
     /// 글자를 못 읽은 수납장: 앞면 전체를 창으로 훑어 빌트인 표준 크기의 어두운 앞면이 있으면 '낮음'.

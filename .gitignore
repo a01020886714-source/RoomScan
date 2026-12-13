@@ -12,3 +12,6 @@ LG_HouseTwin/
 
 # 실제 집 테스트 자료 (외부 공유 금지)
 TestData/
+
+# 물체 탐지 모델(62MB, 저장소에 넣지 않음): scripts/fetch-detector-model.sh로 받는다
+Models/*.mlmodel

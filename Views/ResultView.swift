@@ -144,9 +144,9 @@ final class ResultModel {
                 ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight),
                 points: a.points, structure: loaded.structure, floorHeight: a.floorHeight)
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
-                                       objects: ApplianceCandidate.annotate(
-                                           ProductText.annotate(fronted, sightings: loaded.textSightings),
-                                           sightings: loaded.textSightings, points: a.points, floorHeight: a.floorHeight))
+                                       objects: ObjectEvidence.annotate(
+                                           fronted, text: loaded.textSightings, detections: loaded.detections,
+                                           points: a.points, floorHeight: a.floorHeight))
             do {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
@@ -173,9 +173,9 @@ final class ResultModel {
             ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor),
             points: loaded.points, structure: loaded.structure, floorHeight: floor)
         let file = ObjectLayerFile(floorHeight: floor,
-                                   objects: ApplianceCandidate.annotate(
-                                       ProductText.annotate(fronted, sightings: loaded.textSightings),
-                                       sightings: loaded.textSightings, points: loaded.points, floorHeight: floor))
+                                   objects: ObjectEvidence.annotate(
+                                       fronted, text: loaded.textSightings, detections: loaded.detections,
+                                       points: loaded.points, floorHeight: floor))
         if canWrite, loaded.objects != file {
             do {
                 metadata = try store.saveObjects(file, for: id)
@@ -513,6 +513,10 @@ private struct ScanInfoSheet: View {
                         row("글자 읽기", "\(n)회 · 제품 글자 \(d.textSightingsRead ?? 0)개 중 가전 위 \(d.textSightingsKept ?? 0)개")
                         if let t = d.textReadMs { row("글자 읽기 시간", t.compact) }
                     }
+                    if let loaded = d.detectorLoaded {
+                        row("물체 인식", loaded ? "\(d.detectReads ?? 0)회 · 집 물건 \(d.detectSightings ?? 0)개" : "모델 없음(건너뜀)")
+                        if let t = d.detectMs { row("물체 인식 시간", t.compact) }
+                    }
                     row("압축 · 상한 도달", "\(d.compactions)회 · \(d.pointCapReached ? "예" : "아니오")")
                     row("스캔 시간", String(format: "%.0f초", d.durationSeconds))
                     if let s = d.postProcessingSeconds { row("후처리", String(format: "%.1f초", s)) }
@@ -661,8 +665,16 @@ extension LayeredObject {
         var parts: [String] = h.texts.isEmpty ? [] : ["\(h.texts.prefix(3).joined(separator: "·")) 글자"]
         if let f = h.front { parts.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100)) }
         if h.reasons.contains(.builtInSize) { parts.append("빌트인 크기, 글자 못 읽음") }
+        if h.reasons.contains(.detector), let d = detected { parts.append("물체 인식 \(d.koreanName) \(d.count)회") }
         if let g = h.guess { parts.append("\(ObjectLayering.koreanName(g))?") }
         return "가전일 수 있음: " + parts.joined(separator: " · ")
+    }
+
+    /// 기기 안 물체 탐지가 이 물체에서 본 이름. 예: "인식: 의자 4회" · 같은 이름이 적으면 "인식: 의자? 1회/3회"
+    var detectedLine: String? {
+        guard let d = detected else { return nil }
+        let name = d.isConfirmed ? d.koreanName : d.koreanName + "?"
+        return d.count == d.total ? "인식: \(name) \(d.count)회" : "인식: \(name) \(d.count)회/\(d.total)회"
     }
 
     /// 임시로 골랐지만 하우스트윈 파일에는 남는 기존 가전
@@ -675,6 +687,7 @@ extension LayeredObject {
         if let openingText { lines.append(openingText) }
         if let bayText { lines.append(bayText) }
         if let readTextLine { lines.append(readTextLine) }
+        if let detectedLine { lines.append(detectedLine) }
         if decidedBy == .user { lines.append("직접 고른 층") } else { lines.append(reason) }
         return lines.joined(separator: "\n")
     }
@@ -752,6 +765,9 @@ private struct ObjectLayerRow: View {
                 }
                 if let read = object.readTextLine {
                     Text(read).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let seen = object.detectedLine {
+                    Text(seen).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if object.isKeptAppliance {
                     Text("기존 가전은 하우스트윈에서 숨기고 바꿀 수 있어요. 하우스트윈 파일에는 남깁니다.")

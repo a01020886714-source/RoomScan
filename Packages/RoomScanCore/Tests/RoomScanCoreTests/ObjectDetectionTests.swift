@@ -1,0 +1,88 @@
+import Foundation
+import Testing
+import simd
+@testable import RoomScanCore
+
+@Suite("기기 안 물체 탐지 → 물체 판단")
+struct ObjectDetectionTests {
+    let helper = ApplianceFrontTests()
+
+    func lidar(_ n: Int, center: SIMD3<Float>, size: SIMD3<Float>, layer: ObjectLayer = .review,
+               decidedBy: LayerDecision = .rule) -> LayeredObject {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(center, 1)
+        return LayeredObject(id: "lidar:\(n)", source: .lidar, category: "unclassified", layer: layer,
+                             decidedBy: decidedBy, reason: "규칙으로 정하지 못함", transform: t, dimensions: size)
+    }
+
+    func seen(_ label: String, at p: SIMD3<Float>, conf: Float = 0.8) -> ObjectSighting {
+        ObjectSighting(label: label, confidence: conf, position: p, time: 0)
+    }
+
+    @Test("표: 사람·동물은 집 물건 표에 없어 저장하지 않는다")
+    func keepHousehold() {
+        let s = [seen("person", at: .zero), seen("dog", at: .zero), seen("chair", at: .zero), seen("refrigerator", at: .zero)]
+        #expect(ObjectDetection.keepHousehold(s).map(\.label) == ["chair", "refrigerator"])
+    }
+
+    @Test("확인 필요 덩어리: 여행가방으로 3번 보면 임시, 의자로 보면 고정(이유를 남김)")
+    func reviewClusterGetsLayer() {
+        let bag = lidar(1, center: SIMD3(0, 0.3, 0), size: SIMD3(0.5, 0.6, 0.3))
+        let chair = lidar(2, center: SIMD3(3, 0.4, 0), size: SIMD3(0.5, 0.8, 0.5))
+        let s = [seen("suitcase", at: SIMD3(0, 0.3, 0)), seen("suitcase", at: SIMD3(0.05, 0.35, 0)),
+                 seen("suitcase", at: SIMD3(0, 0.25, 0)), seen("chair", at: SIMD3(3, 0.4, 0)), seen("chair", at: SIMD3(3, 0.5, 0))]
+        let out = ObjectDetection.annotate([bag, chair], sightings: s)
+        #expect(out[0].layer == .temporary && out[0].detected?.count == 3)
+        #expect(out[0].reason.contains("여행가방 3회"))
+        #expect(out[1].layer == .fixed && out[1].detected?.koreanName == "의자")
+    }
+
+    @Test("한 번만 봤거나 이름이 엇갈리면 층을 바꾸지 않는다")
+    func weakEvidenceKeepsReview() {
+        let a = lidar(1, center: .zero, size: SIMD3(0.5, 0.5, 0.5))
+        let b = lidar(2, center: SIMD3(3, 0, 0), size: SIMD3(0.5, 0.5, 0.5))
+        let s = [seen("suitcase", at: .zero),
+                 seen("chair", at: SIMD3(3, 0, 0)), seen("chair", at: SIMD3(3, 0, 0)),
+                 seen("suitcase", at: SIMD3(3, 0, 0)), seen("sofa", at: SIMD3(3, 0, 0))]
+        let out = ObjectDetection.annotate([a, b], sightings: s)
+        #expect(out[0].layer == .review && out[0].detected?.count == 1)
+        #expect(out[1].layer == .review, "의자 2/4 = 50% < 60%")
+    }
+
+    @Test("사용자가 고른 층과 RoomPlan 물체 층은 바꾸지 않는다(근거만 붙임)")
+    func neverOverrides() {
+        let user = lidar(1, center: .zero, size: SIMD3(0.5, 0.5, 0.5), layer: .fixed, decidedBy: .user)
+        let table = helper.object("table", center: SIMD3(3, 0.4, 0), size: SIMD3(1.2, 0.75, 0.8))
+        let s = [seen("suitcase", at: .zero), seen("suitcase", at: .zero),
+                 seen("diningtable", at: SIMD3(3, 0.4, 0)), seen("diningtable", at: SIMD3(3, 0.45, 0))]
+        let out = ObjectDetection.annotate([user, table], sightings: s)
+        #expect(out[0].layer == .fixed && out[0].detected?.label == "suitcase")
+        #expect(out[1].layer == table.layer && out[1].category == "table" && out[1].detected?.koreanName == "식탁·테이블")
+    }
+
+    @Test("수납장을 탐지기가 오븐으로 여러 번 보면 가전 후보(글자 없어도 보통, 어두운 앞면까지 있으면 높음)")
+    func detectorMakesCandidate() throws {
+        let (cabinet, pts) = ApplianceCandidateTests().tallCabinetWithOven()
+        let p = cabinet.transform * SIMD4(0, 0.03, 0.30, 1)
+        let s = [seen("oven", at: SIMD3(p.x, p.y, p.z)), seen("oven", at: SIMD3(p.x, p.y, p.z))]
+        let out = ObjectEvidence.annotate([cabinet], text: [], detections: s, points: pts, floorHeight: 0)
+        let h = try #require(out[0].applianceHint)
+        #expect(h.reasons == [.detector, .darkFront] && h.strength == .high && h.guess == "oven")
+        let noPoints = ObjectEvidence.annotate([cabinet], text: [], detections: s, points: [], floorHeight: 0)
+        #expect(noPoints[0].applianceHint?.strength == .medium)
+        let message = HouseTwinSidecar.candidateMessage(out[0], h)
+        #expect(message.contains("물체 인식 오븐 2회"))
+    }
+
+    @Test("저장·읽기: detections.json이 스캔과 같이 남고 다시 읽힌다")
+    func storeRoundTrip() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "det-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ScanStore(root: root)
+        let s = [ObjectSighting(label: "chair", confidence: 0.7, position: SIMD3(1, 2, 3), size: SIMD2(0.5, 0.8), time: 1.5)]
+        let meta = ScanMetadata(name: "t", deviceModel: "t", outcome: .complete, pointCount: 0, voxelSize: 0.02,
+                                structure: StructureSummary([]), clusters: [])
+        let saved = try store.save(ScanPackageContents(metadata: meta, points: [], structure: [], detections: s))
+        #expect(try store.load(id: saved.id).detections == s)
+    }
+}

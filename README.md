@@ -59,6 +59,16 @@ UGScan 공개 문서(helps.ugscan.com)의 LiDAR 스캔·결과 확인 흐름(천
 - 박스를 RoomPlan이 ‘테이블’로 잡는 경우(실측 0.79×0.73×0.71m, 골판지 색)는 크기가 작은 테이블과 같아 규칙으로 구별하지 않습니다. 상자를 눌러 바꿉니다.
 - 실측(3시 49분 스캔): 높이 0.54m ‘의자’가 임시 물체로 나뉩니다. 3시 25분 스캔: 0.69×0.44×0.41m, 0.68×0.38×0.43m 덩어리가 임시 물체로 나뉩니다. 3시 58분·4시 13분 스캔: 스티로폼이 옆 물건과 붙어 1m가 넘는 덩어리가 되어 ‘확인 필요’로 남습니다.
 
+### 물체 인식(기기 안)
+
+스캔 중 1초에 한 번(글자 읽기와 엇갈려, 점 처리 작업이 밀려 있지 않을 때만) 카메라 영상 한 장을 기기 안 Core ML 물체 탐지기로 봅니다. 영상은 저장하지도 보내지도 않고, 찾은 이름·신뢰도(0.35 이상)·LiDAR로 잰 월드 위치만 `detections.json`에 남깁니다. 사람·동물처럼 집 물건이 아닌 이름은 저장 전에 버립니다.
+
+- 모델: Apple이 Core ML로 배포하는 YOLOv3 Int8(COCO 80종, 62MB). 저장소에는 넣지 않고 `scripts/fetch-detector-model.sh`로 `Models/`에 받습니다(sha256 확인). 원본 darknet은 공개 도메인이지만 Apple 변환본·학습 데이터(COCO) 조건은 제품 배포 전에 법무 확인이 필요합니다.
+- iOS 18 이상에서만 돕니다(Vision `CoreMLRequest`). iOS 17이나 모델이 없는 빌드는 탐지만 건너뜁니다.
+- 이름 → 판단은 앱 안의 표(`ObjectDetection.labels`)로 합니다. 실행 중 AI를 부르지 않습니다. 같은 이름을 2번 이상, 그 물체 탐지의 60% 이상 봤을 때만 믿습니다.
+- RoomPlan 물체와 사용자가 고른 층은 바꾸지 않고 ‘인식: 의자 4회’처럼 근거로만 붙입니다. 규칙이 ‘확인 필요’로 남긴 LiDAR 덩어리는 믿을 만한 이름이면 임시 물체(가방·화분·병 …) 또는 가구·가전으로 정합니다.
+- 수납장 상자에서 냉장고·오븐·전자레인지·토스터를 믿을 만큼 봤으면 ‘가전일 수 있음’(제품 글자도 읽었거나 어두운 앞면이 있으면 ‘높음’)으로 표시합니다.
+
 ## 예외 처리
 
 - 권한 거부·제한: 스캔 버튼 비활성화, 설정 열기 안내.
@@ -78,6 +88,7 @@ UGScan 공개 문서(helps.ugscan.com)의 LiDAR 스캔·결과 확인 흐름(천
 | structure.json | 벽·문·창·개구부·바닥·물체(transform, dimensions) |
 | room.json | RoomPlan CapturedRoom 원본(Codable) |
 | room.usdz | RoomPlan parametric USDZ(내보내기 성공 시) |
+| detections.json | 기기 안 물체 탐지 이름·신뢰도·월드 위치(있을 때, 영상 없음) |
 | objects.json | 물체 층. `objects`(가구·가전 + 확인 필요, 공간 판단용)와 `temporary`(임시 물체)를 나눠 담습니다. 물체마다 id, 출처(roomPlan/lidar), 분류, 층, 정한 주체(rule/user), 이유, transform, 크기, 바닥 기준 아래·위 높이가 있습니다. |
 
 원본 RoomPlan 결과(room.json, room.usdz, structure.json)는 층과 관계없이 그대로 둡니다. 임시 물체를 뺀 목록이 필요하면 objects.json의 `objects`를 씁니다.
@@ -101,6 +112,9 @@ Swift 6 언어 모드에 기본 MainActor 격리와 Approachable Concurrency를 
 ## 빌드와 테스트
 
 ```sh
+# 물체 탐지 모델 받기(처음 한 번, 앱 빌드에 필요)
+scripts/fetch-detector-model.sh
+
 # 순수 계산·저장 경계 테스트 (macOS)
 cd Packages/RoomScanCore && swift test
 

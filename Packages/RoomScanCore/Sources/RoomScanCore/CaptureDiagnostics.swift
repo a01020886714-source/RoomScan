@@ -148,6 +148,14 @@ nonisolated public struct CaptureDiagnostics: Codable, Sendable, Equatable {
     /// 저장한 점 중 가전 둘레(1cm) 점 수와 둘레 영역 수
     public var detailPoints: Int?
     public var detailRegions: Int?
+    // 기기 안 물체 탐지. 예전 파일에는 없다
+    /// 탐지기를 불러왔는지(앱에 모델 파일이 없으면 false)
+    public var detectorLoaded: Bool?
+    public var detectReads: Int?
+    public var detectMs: LatencySummary?
+    /// 찾은 수(집 물건 이름만)
+    public var detectSightings: Int?
+
     // 모서리 번짐 지우기. 예전 파일에는 없다
     /// 가전 둘레에서 번짐으로 보고 덜어 낸 점 수(1cm로 합친 뒤)
     public var smearRemovedPoints: Int?

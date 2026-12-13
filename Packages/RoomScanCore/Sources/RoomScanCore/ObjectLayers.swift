@@ -62,13 +62,15 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
     public var opening: ApplianceOpening?
     /// RoomPlan 수납장인데 가전 글자를 읽어 가전일 수 있다는 근거(수납장만). 없으면 nil
     public var applianceHint: ApplianceHint?
+    /// 기기 안 물체 탐지기로 본 이름(가장 많이 본 것). 못 봤으면 nil
+    public var detected: DetectedLabel?
 
     public init(id: String, source: ObjectSource, category: String, confidence: String = "",
                 layer: ObjectLayer, decidedBy: LayerDecision = .rule, reason: String,
                 transform: simd_float4x4, dimensions: SIMD3<Float>,
                 bottomAboveFloor: Float? = nil, topAboveFloor: Float? = nil, pointCount: Int? = nil,
                 front: FrontMeasure? = nil, readText: ReadText? = nil, bay: BayDepth? = nil,
-                opening: ApplianceOpening? = nil, applianceHint: ApplianceHint? = nil) {
+                opening: ApplianceOpening? = nil, applianceHint: ApplianceHint? = nil, detected: DetectedLabel? = nil) {
         self.id = id
         self.source = source
         self.category = category
@@ -86,6 +88,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         self.bay = bay
         self.opening = opening
         self.applianceHint = applianceHint
+        self.detected = detected
     }
 
     public var center: SIMD3<Float> { transform.translation }
@@ -100,7 +103,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
 
     enum CodingKeys: String, CodingKey {
         case id, source, category, confidence, layer, decidedBy, reason, transform, dimensions
-        case bottomAboveFloor, topAboveFloor, pointCount, front, readText, bay, opening, applianceHint
+        case bottomAboveFloor, topAboveFloor, pointCount, front, readText, bay, opening, applianceHint, detected
     }
 
     public init(from decoder: any Decoder) throws {
@@ -126,6 +129,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         bay = try c.decodeIfPresent(BayDepth.self, forKey: .bay)
         opening = try c.decodeIfPresent(ApplianceOpening.self, forKey: .opening)
         applianceHint = try c.decodeIfPresent(ApplianceHint.self, forKey: .applianceHint)
+        detected = try c.decodeIfPresent(DetectedLabel.self, forKey: .detected)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -147,6 +151,7 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         try c.encodeIfPresent(bay, forKey: .bay)
         try c.encodeIfPresent(opening, forKey: .opening)
         try c.encodeIfPresent(applianceHint, forKey: .applianceHint)
+        try c.encodeIfPresent(detected, forKey: .detected)
     }
 }
 
@@ -342,6 +347,8 @@ nonisolated public enum ObjectLayering {
         case "stove": "레인지"
         case "oven": "오븐"
         case "dishwasher": "식기세척기"
+        case "microwave": "전자레인지"
+        case "toaster": "토스터"
         case "washerDryer": "세탁기·건조기"
         case "sink": "싱크대"
         case "bathtub": "욕조"

@@ -84,6 +84,11 @@ final class ScanCaptureController {
     @ObservationIgnored private var lastTextAttempt: TimeInterval = 0
     @ObservationIgnored private var textReads = 0
     @ObservationIgnored private var textLatency = LatencyRecorder()
+    @ObservationIgnored private var detections: [ObjectSighting] = []
+    @ObservationIgnored private var detectInFlight = false
+    @ObservationIgnored private var lastDetectAttempt: TimeInterval = 0
+    @ObservationIgnored private var detectReads = 0
+    @ObservationIgnored private var detectLatency = LatencyRecorder()
     /// 스캔 중 RoomPlan이 찾은 가전 둘레(점을 1cm로 남길 곳)
     @ObservationIgnored private var liveDetail: [DetailRegion] = []
 
@@ -98,6 +103,9 @@ final class ScanCaptureController {
     /// 제품 글자 읽기 간격과 한 스캔에서 모을 최대 개수
     static let textReadInterval: TimeInterval = 1.0
     static let maxTextSightings = 2000
+    /// 물체 탐지 간격과 한 스캔에서 모을 최대 개수(글자 읽기와 0.5초 어긋나게 돌린다)
+    static let detectInterval: TimeInterval = 1.0
+    static let maxDetections = 2000
     /// 가전 둘레에서 모서리 번짐으로 보고 덜어 낸 점(확인용)
     static let smearFile = "smear-removed.ply"
 
@@ -241,6 +249,7 @@ final class ScanCaptureController {
             }
             considerAdoption(frame, tracking: tracking, now: now)
             considerTextRead(frame, tracking: tracking, now: now, elapsed: elapsed)
+            considerDetect(frame, tracking: tracking, now: now, elapsed: elapsed)
         }
 
         // RoomPlan 시작 후에도 깊이가 전혀 없으면 한 번 더 구성을 확인한다.
@@ -337,6 +346,29 @@ final class ScanCaptureController {
         textReads += 1
         textLatency.record(output.ms)
         textSightings.append(contentsOf: output.sightings.prefix(Self.maxTextSightings - textSightings.count))
+    }
+
+    /// 물체 탐지(기기 안 Core ML). 글자 읽기와 같은 조건이고, 글자 읽기가 돌고 있으면 다음 틱으로 미뤄
+    /// 무거운 영상 작업이 한 번에 하나만 돌게 한다.
+    private func considerDetect(_ frame: ARFrame, tracking: TrackingSignal, now: TimeInterval, elapsed: TimeInterval) {
+        guard ObjectReader.isAvailable, !detectInFlight, !textInFlight, tracking == .normal,
+              now - lastDetectAttempt >= Self.detectInterval, now - lastTextAttempt >= Self.textReadInterval / 2,
+              pendingJobs < Self.maxPendingJobs, detections.count < Self.maxDetections else { return }
+        lastDetectAttempt = now
+        guard let input = DetectFrameInput(frame: frame, time: elapsed) else { return }
+        detectInFlight = true
+        Task { [weak self] in
+            let output = await ObjectReader.read(input)
+            self?.completeDetect(output)
+        }
+    }
+
+    private func completeDetect(_ output: ObjectReader.Output) {
+        detectInFlight = false
+        detectReads += 1
+        detectLatency.record(output.ms)
+        let kept = ObjectDetection.keepHousehold(output.sightings)
+        detections.append(contentsOf: kept.prefix(Self.maxDetections - detections.count))
     }
 
     /// RoomPlan이 가전을 찾으면 그 둘레의 점은 압축해도 1cm로 남긴다(앞면 측정 정확도)
@@ -542,12 +574,17 @@ final class ScanCaptureController {
         diag.frameAgeMs = frameAgeLatency.summary()
         diag.mainTickMs = tickLatency.summary()
         diag.angularSpeedDegPerSec = angularSpeedRecorder.summary()
-        let (objects, text) = await Self.measureObjects(analysis: analysis, structure: structure, sightings: textSightings)
+        let (objects, text) = await Self.measureObjects(analysis: analysis, structure: structure, sightings: textSightings,
+                                                        detections: detections)
         diag.postProcessingSeconds = Self.milliseconds(clock.now - postStart) / 1000
         diag.textReads = textReads
         diag.textReadMs = textLatency.summary()
         diag.textSightingsRead = textSightings.count
         diag.textSightingsKept = text.count
+        diag.detectorLoaded = ObjectReader.isAvailable
+        diag.detectReads = detectReads
+        diag.detectMs = detectLatency.summary()
+        diag.detectSightings = detections.count
 
         let outcome: ScanOutcome = hasStructure ? (points.isEmpty ? .structureOnly : .complete) : .pointsOnly
         var metadata = ScanMetadata(
@@ -571,7 +608,7 @@ final class ScanCaptureController {
         let contents = ScanPackageContents(metadata: metadata, points: analysis.points, structure: structure,
                                            capturedRoomJSON: exported.json, extraFiles: extraFiles,
                                            objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects),
-                                           textSightings: text)
+                                           textSightings: text, detections: detections)
         do {
             let saved = try await Self.save(contents, to: store)
             phase = .finished(saved.id)
@@ -620,7 +657,8 @@ final class ScanCaptureController {
     /// 물체 층 나누기 → 가전 앞면·자리 깊이·장 입구 → 제품 글자 → 가전 후보. 점을 여러 번 훑으니 메인 밖에서
     @concurrent
     nonisolated static func measureObjects(analysis: AnalysisResult, structure: [StructurePrimitive],
-                                           sightings: [TextSighting]) async -> ([LayeredObject], [TextSighting]) {
+                                           sightings: [TextSighting],
+                                           detections: [ObjectSighting]) async -> ([LayeredObject], [TextSighting]) {
         let classified = ApplianceBay.annotate(
             ApplianceFront.annotate(
                 ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
@@ -628,9 +666,9 @@ final class ScanCaptureController {
             points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
         // 가전·수납장 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
         let text = ProductText.keepOnAppliances(sightings, objects: classified)
-        // 수납장 위에서 가전 글자를 읽었으면 가전일 수 있다고 표시한다(빌트인 오븐을 수납장으로 본 경우)
-        let objects = ApplianceCandidate.annotate(ProductText.annotate(classified, sightings: text), sightings: text,
-                                                  points: analysis.points, floorHeight: analysis.floorHeight)
+        // 글자 → 물체 탐지 → 가전 후보(빌트인 오븐을 수납장으로 본 경우 등)
+        let objects = ObjectEvidence.annotate(classified, text: text, detections: detections,
+                                              points: analysis.points, floorHeight: analysis.floorHeight)
         return (objects, text)
     }
 
