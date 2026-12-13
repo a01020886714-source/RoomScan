@@ -60,7 +60,9 @@ enum DebugLaunchOptions {
                 let file = try ScanStore.decoder.decode(ObjectLayerFile.self, from: Data(contentsOf: docs.appending(path: "Scans/\(id.uuidString)/objects.json")))
                 // 새 버전으로 아직 열지 않은 스캔은 objects.json에 앞면이 없으므로 여기서 잰다(결과 화면과 같게)
                 let objects = ProductText.annotate(
-                    ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight),
+                    ApplianceBay.annotate(
+                        ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight),
+                        points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight),
                     sightings: loaded.textSightings)
                 let ev = ResultModel.evidence(points: loaded.points, structure: loaded.structure)
                 var alignment = loaded.metadata.alignment
@@ -103,9 +105,11 @@ enum DebugLaunchOptions {
                                     clusters: analysis.clusters, alignment: analysis.alignment,
                                     notes: ["합성 테스트 데이터입니다. 실제 카메라·LiDAR로 수집하지 않았습니다."])
         do {
-            let objects = ApplianceFront.annotate(
-                ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
-                points: analysis.points, floorHeight: analysis.floorHeight)
+            let objects = ApplianceBay.annotate(
+                ApplianceFront.annotate(
+                    ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+                    points: analysis.points, floorHeight: analysis.floorHeight),
+                points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
             let saved = try store.save(ScanPackageContents(
                 metadata: metadata, points: analysis.points, structure: structure,
                 objects: ObjectLayerFile(floorHeight: analysis.floorHeight, objects: objects)))

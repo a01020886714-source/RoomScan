@@ -537,9 +537,11 @@ final class ScanCaptureController {
         diag.angularSpeedDegPerSec = angularSpeedRecorder.summary()
         diag.postProcessingSeconds = Self.milliseconds(clock.now - postStart) / 1000
 
-        let classified = ApplianceFront.annotate(
-            ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
-            points: analysis.points, floorHeight: analysis.floorHeight)
+        let classified = ApplianceBay.annotate(
+            ApplianceFront.annotate(
+                ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+                points: analysis.points, floorHeight: analysis.floorHeight),
+            points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
         // 가전 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
         let text = ProductText.keepOnAppliances(textSightings, objects: classified)
         let objects = ProductText.annotate(classified, sightings: text)

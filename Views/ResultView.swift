@@ -140,7 +140,9 @@ final class ResultModel {
             let rules = ObjectLayering.classify(structure: loaded.structure, clusters: a.clusters, floorHeight: a.floorHeight)
             // 덩어리 번호가 바뀌었으므로 RoomPlan 물체에 고른 층만 이어 간다
             let merged = ObjectLayering.merge(rules: rules, saved: saved.filter { $0.source == .roomPlan })
-            let fronted = ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight)
+            let fronted = ApplianceBay.annotate(
+                ApplianceFront.annotate(merged, points: a.points, floorHeight: a.floorHeight),
+                points: a.points, structure: loaded.structure, floorHeight: a.floorHeight)
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
                                        objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
             do {
@@ -163,9 +165,11 @@ final class ResultModel {
             floor = StructureAnalysis.estimatedLevels(points: loaded.points, walls: walls).floor
         }
         let rules = ObjectLayering.classify(structure: loaded.structure, clusters: metadata.clusters, floorHeight: floor)
-        // 가전 앞면은 점에서 매번 다시 잰다(측정 방식이 바뀌면 예전 스캔에도 반영). 바뀌었을 때만 저장된다
+        // 가전 앞면·자리 깊이는 점에서 매번 다시 잰다(측정 방식이 바뀌면 예전 스캔에도 반영). 바뀌었을 때만 저장된다
         let merged = ObjectLayering.merge(rules: rules, saved: saved)
-        let fronted = ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor)
+        let fronted = ApplianceBay.annotate(
+            ApplianceFront.annotate(merged, points: loaded.points, floorHeight: floor),
+            points: loaded.points, structure: loaded.structure, floorHeight: floor)
         let file = ObjectLayerFile(floorHeight: floor,
                                    objects: ProductText.annotate(fronted, sightings: loaded.textSightings))
         if canWrite, loaded.objects != file {
@@ -587,6 +591,15 @@ extension LayeredObject {
         return s
     }
 
+    /// 가전이 들어 있는 자리 깊이. 예: "자리 깊이 57cm (양 끝 56–59) · 벽 추정"
+    var bayText: String? {
+        guard let b = bay else { return nil }
+        var s = String(format: "자리 깊이 %.0f cm", b.depth * 100)
+        if b.maxDepth - b.minDepth >= 0.01 { s += String(format: " (양 끝 %.0f–%.0f)", b.minDepth * 100, b.maxDepth * 100) }
+        s += b.backFrom == .lidarWall ? " · 벽 실측" : " · 벽 추정"
+        return s
+    }
+
     /// 스캔 중 읽은 제품 글자(가전만). 예: "읽은 글자: LG · DIOS · M873GBB031(3회)"
     var readTextLine: String? {
         guard let r = readText else { return nil }
@@ -601,6 +614,7 @@ extension LayeredObject {
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
         if let frontText { lines.append(frontText) }
+        if let bayText { lines.append(bayText) }
         if let readTextLine { lines.append(readTextLine) }
         if decidedBy == .user { lines.append("직접 고른 층") } else { lines.append(reason) }
         return lines.joined(separator: "\n")
@@ -655,6 +669,9 @@ private struct ObjectLayerRow: View {
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
                     Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let bay = object.bayText {
+                    Text(bay).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if let read = object.readTextLine {
                     Text(read).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

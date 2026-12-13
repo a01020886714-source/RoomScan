@@ -1,0 +1,33 @@
+import Foundation
+import Testing
+@testable import RoomScanCore
+
+/// 실제 스캔 폴더로 가전 앞면·자리 깊이를 확인한다(개발용).
+/// `ROOMSCAN_REAL_SCANS=<Scans 폴더>` 를 주면 그 안 스캔마다 값을 출력한다. 없으면 건너뛴다.
+/// 실제 집 데이터는 저장소에 넣지 않는다(TestData/는 git 제외).
+@Suite("실제 스캔 확인(환경 변수 있을 때만)")
+struct RealScanProbeTests {
+    @Test("가전 앞면·자리 깊이 출력",
+          .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
+    func probe() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects, !loaded.points.isEmpty else { continue }
+            let fronted = ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight)
+            let bayed = ApplianceBay.annotate(fronted, points: loaded.points, structure: loaded.structure,
+                                              floorHeight: file.floorHeight)
+            for o in bayed where o.isAppliance {
+                var line = "\(meta.id.uuidString.prefix(8)) \(o.category)"
+                if let f = o.front { line += String(format: " front %.1f×%.1f %@", f.width * 100, f.height * 100, f.method.rawValue) }
+                if let b = o.bay {
+                    line += String(format: " bay %.1fcm (%.1f–%.1f, tilt %.1f°) front=%@ back=%@ wall%d frontPts=%d wallPts=%d",
+                                   b.depth * 100, b.minDepth * 100, b.maxDepth * 100, b.tiltDegrees,
+                                   b.frontFrom.rawValue, b.backFrom.rawValue, b.wallNumber, b.frontPoints, b.wallPoints)
+                }
+                print("[probe]", line)
+            }
+        }
+    }
+}

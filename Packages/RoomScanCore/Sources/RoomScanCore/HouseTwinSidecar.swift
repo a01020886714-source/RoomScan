@@ -63,6 +63,30 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var method: FrontMeasure.Method
     }
 
+    /// 가전이 들어 있는 자리 깊이(앞면 → 뒤 벽면, m). 제품 깊이가 아니라 설치 공간 깊이와 비교할 값
+    public struct Bay: Codable, Sendable, Equatable {
+        public var depth: Float
+        /// 가전 가로 양 끝에서의 깊이(앞면이 벽과 틀어진 만큼 다르다)
+        public var minDepth: Float
+        public var maxDepth: Float
+        public var tiltDegrees: Float
+        /// `surround` 둘레 장 앞면 · `applianceFront` 가전 앞면
+        public var frontFrom: BayDepth.FrontSource
+        /// `lidarWall` 벽면을 LiDAR로 봄 · `roomPlanWall` 가려서 RoomPlan 벽(추정)
+        public var backFrom: BayDepth.BackSource
+        public var wallNumber: Int
+
+        init(_ b: BayDepth) {
+            depth = b.depth
+            minDepth = b.minDepth
+            maxDepth = b.maxDepth
+            tiltDegrees = b.tiltDegrees
+            frontFrom = b.frontFrom
+            backFrom = b.backFrom
+            wallNumber = b.wallNumber
+        }
+    }
+
     public struct Appliance: Codable, Sendable, Equatable {
         public enum SizeSource: String, Codable, Sendable {
             /// 가로·높이는 LiDAR 앞면 실측
@@ -87,11 +111,30 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var sizeSource: SizeSource
         /// 스캔 중 읽은 브랜드·제품군·모델명. 카탈로그에서 제품을 찾는 단서(판정은 하우스트윈이)
         public var readText: ReadText?
+        /// 자리 깊이. 못 쟀으면 null
+        public var bay: Bay?
 
         enum CodingKeys: String, CodingKey {
             case roomPlanID, category, confidence, inUSDZ, hideRequested, center, yawDegrees, box, front
             case scannedMM = "scanned_mm"
-            case sizeSource, readText
+            case sizeSource, readText, bay
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(roomPlanID, forKey: .roomPlanID)
+            try c.encode(category, forKey: .category)
+            try c.encode(confidence, forKey: .confidence)
+            try c.encode(inUSDZ, forKey: .inUSDZ)
+            try c.encode(hideRequested, forKey: .hideRequested)
+            try c.encode(center, forKey: .center)
+            try c.encode(yawDegrees, forKey: .yawDegrees)
+            try c.encode(box, forKey: .box)
+            try c.encodeIfPresent(front, forKey: .front)
+            try c.encode(scannedMM, forKey: .scannedMM)
+            try c.encode(sizeSource, forKey: .sizeSource)
+            try c.encodeIfPresent(readText, forKey: .readText)
+            try c.encode(bay, forKey: .bay)
         }
     }
 
@@ -195,8 +238,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                 // 앞면이 보이는 가전: 깊이는 장 안에 묻혀 모른다
                 size = Millimeters(meters: front?.width ?? obj.dimensions.x, front?.height ?? obj.dimensions.y, nil)
                 unknowns.append(Unknown(kind: .applianceDepth, target: obj.id,
-                                        message: String(format: "%@ 깊이: 앞면만 보여 모릅니다(RoomPlan 상자 %.0fcm는 추정).",
-                                                        name, obj.dimensions.z * 100)))
+                                        message: Self.depthMessage(name: name, box: obj.dimensions.z, bay: obj.bay)))
                 if front == nil {
                     unknowns.append(Unknown(kind: .applianceFront, target: obj.id,
                                             message: String(format: "%@ 가로·높이: 옆 장과 경계가 보이지 않아 LiDAR로 못 쟀습니다(RoomPlan 상자 %.0f×%.0fcm).",
@@ -222,7 +264,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                              inUSDZ: true, hideRequested: obj.layer == .temporary,
                              center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
                              scannedMM: size,
-                             sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText)
+                             sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
+                             bay: obj.bay.map(Bay.init))
         }
 
         let wallItems = walls.map { w in
@@ -257,6 +300,20 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         return HouseTwinSidecar(scan: scan, floorHeight: floorHeight, ceilingAboveFloor: ceiling,
                                 ceilingFromPoints: levels?.ceilingFromPoints ?? false, alignment: alignment,
                                 appliances: appliances, walls: wallItems, unknowns: unknowns)
+    }
+
+    /// 가전 깊이 안내. 자리 깊이를 쟀으면 함께 적는다(제품 깊이는 여전히 모른다)
+    static func depthMessage(name: String, box: Float, bay: BayDepth?) -> String {
+        let head = String(format: "%@ 깊이: 앞면만 보여 모릅니다(RoomPlan 상자 %.0fcm는 추정).", name, box * 100)
+        guard let bay else { return head }
+        let front = bay.frontFrom == .surround ? "둘레 장 앞면" : "가전 앞면"
+        let range = bay.maxDepth - bay.minDepth >= 0.01
+            ? String(format: ", 양 끝 %.0f–%.0fcm", bay.minDepth * 100, bay.maxDepth * 100) : ""
+        let back = bay.backFrom == .lidarWall
+            ? "뒤 벽면은 LiDAR로 봤습니다."
+            : "뒤 벽은 가려져 RoomPlan 추정입니다."
+        return head + String(format: " 자리 깊이(%@→벽 %d)는 %.0fcm%@입니다. %@", front, bay.wallNumber,
+                             bay.depth * 100, range, back)
     }
 
     public static let encoder: JSONEncoder = {
