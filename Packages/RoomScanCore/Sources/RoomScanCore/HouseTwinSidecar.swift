@@ -212,10 +212,12 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
     }
 
     static func candidateMessage(_ obj: LayeredObject, _ hint: ApplianceHint) -> String {
-        var why = ["\(hint.texts.prefix(3).joined(separator: "·")) 글자를 읽음"]
+        var why: [String] = hint.texts.isEmpty ? [] : ["\(hint.texts.prefix(3).joined(separator: "·")) 글자를 읽음"]
         if let f = hint.front {
-            why.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100))
+            let at = f.bottomAboveFloor.map { String(format: "(바닥에서 %.0fcm)", $0 * 100) } ?? ""
+            why.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100) + at)
         }
+        if hint.reasons.contains(.builtInSize) { why.append("빌트인 표준 크기, 글자는 못 읽음(근거 약함)") }
         let guess = hint.guess.map { " \(ObjectLayering.koreanName($0))일 수 있습니다." } ?? ""
         return "\(ObjectLayering.koreanName(obj.category))(RoomPlan 분류)가 가전일 수 있음: \(why.joined(separator: ", "))." + guess
             + " 확인 전에는 수납장으로 둡니다."

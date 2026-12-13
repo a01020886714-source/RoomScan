@@ -65,9 +65,18 @@ nonisolated public enum ApplianceFront {
         public var maxGapBins = 3
         /// 윤곽으로 잴 때: 가운데 칸 점 밀도의 이 비율보다 듬성한 칸은 다른 면(옆 장 옆판·벽 끝)으로 본다
         public var outlineDensity: Float = 0.3
+        /// 튀어나온 앞면의 높이 윤곽: 위아래 밖은 둘레가 들어가 있어 띠에 점이 거의 없다. 위에서 비스듬히 본 아래쪽은
+        /// 점이 듬성해도(가운데의 1/4) 앞면이므로 더 낮게 본다(실측 146 → 177cm). 가로는 옆면 번짐이 붙어 그대로 둔다
+        public var proudDensity: Float = 0.1
         /// 밝기로 잴 때: 가운데 칸 점 밀도의 이 비율보다 듬성한 칸(가전과 장 사이 깊은 틈)은 경계로 본다
         public var contrastDensity: Float = 0.3
         /// 앞면이 상자와 이 각도보다 틀어져 있으면 돌려서 잰다(도). 너무 크면 다른 면으로 보고 돌리지 않는다
+        /// 둘레(상자 밖 창) 점 중 앞면 띠에 있는 비율이 이보다 낮으면 앞면이 튀어나온 것: 윤곽으로 잰다.
+        /// 실측: 장과 같은 면인 오븐 0.65, 장보다 11–15cm 나온 냉장고 0.04–0.07.
+        /// 튀어나온 면은 모양 경계가 뚜렷하고, 밝기는 조명 기울기(아래가 어두움)에 끊겨 짧게 잰다(146 대 177cm)
+        public var flushShare: Float = 0.25
+        /// 둘레 점을 볼 앞뒤 거리
+        public var surroundDepth: Float = 0.25
         public var minYaw: Float = 1
         public var maxYaw: Float = 15
         public init() {}
@@ -137,7 +146,11 @@ nonisolated public enum ApplianceFront {
 
         let inner = face.filter { coreX.contains($0.p.x) && coreY.contains($0.p.y) }.map(\.lum)
         let ring = face.filter { abs($0.p.x) > half.x + 0.03 || abs($0.p.y) > half.y + 0.03 }.map(\.lum)
-        if inner.count >= 30, ring.count >= 30 {
+        let surround = local.filter {
+            (abs($0.p.x) > half.x + 0.03 || abs($0.p.y) > half.y + 0.03) && abs($0.p.z - plane) <= o.surroundDepth
+        }.count
+        let proud = surround >= 30 && Float(ring.count) < o.flushShare * Float(surround)
+        if inner.count >= 30, ring.count >= 30, !proud {
             let mi = median(inner), mr = median(ring)
             if abs(mi - mr) >= o.minContrast {
                 let threshold = (mi + mr) / 2
@@ -157,7 +170,7 @@ nonisolated public enum ApplianceFront {
             xr = run(face.filter { coreY.contains($0.p.y) }.map { ($0.p.x, true) },
                      span: -lim.x...lim.x, core: coreX, options: o, density: o.outlineDensity)
             yr = run(face.filter { coreX.contains($0.p.x) }.map { ($0.p.y, true) },
-                     span: -lim.y...lim.y, core: coreY, options: o, density: o.outlineDensity)
+                     span: -lim.y...lim.y, core: coreY, options: o, density: proud ? o.proudDensity : o.outlineDensity)
         }
         guard let xr, var yr else { return nil }
         // 앞면 띠에 걸린 바닥 점은 앞면이 아니다: 바닥 높이 아래는 자른다

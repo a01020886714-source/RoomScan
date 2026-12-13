@@ -654,8 +654,9 @@ extension LayeredObject {
     /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽은 상자. 예: "가전일 수 있음: LG·DIOS 글자 · 어두운 앞면 60×46cm · 오븐?"
     var hintText: String? {
         guard let h = applianceHint else { return nil }
-        var parts = ["\(h.texts.prefix(3).joined(separator: "·")) 글자"]
+        var parts: [String] = h.texts.isEmpty ? [] : ["\(h.texts.prefix(3).joined(separator: "·")) 글자"]
         if let f = h.front { parts.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100)) }
+        if h.reasons.contains(.builtInSize) { parts.append("빌트인 크기, 글자 못 읽음") }
         if let g = h.guess { parts.append("\(ObjectLayering.koreanName(g))?") }
         return "가전일 수 있음: " + parts.joined(separator: " · ")
     }

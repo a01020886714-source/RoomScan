@@ -55,21 +55,49 @@ struct ApplianceCandidateTests {
     func textOnly() throws {
         let (cabinet, pts) = tallCabinetWithOven(darkDoor: false)
         let text = [sighting("LG", .brand, on: cabinet, at: SIMD3(0, 0.29, 0.30))]
+        #expect(ApplianceCandidate.annotate([cabinet], sightings: [], points: pts, floorHeight: 0)[0].applianceHint == nil)
         let h = try #require(ApplianceCandidate.annotate([cabinet], sightings: text, points: pts, floorHeight: 0)[0].applianceHint)
         #expect(h.strength == .medium)
         #expect(h.front == nil)
         #expect(h.reasons == [.brandText])
     }
 
-    @Test("글자가 없으면 검은 문이 있어도 후보로 보지 않는다")
-    func darkWithoutText() {
+    @Test("글자 없이 빌트인 크기(60×46) 검은 문: 가전 후보(낮음), 오븐으로 짐작")
+    func darkWithoutText() throws {
         let (cabinet, pts) = tallCabinetWithOven()
+        let h = try #require(ApplianceCandidate.annotate([cabinet], sightings: [], points: pts, floorHeight: 0)[0].applianceHint)
+        #expect(h.strength == .low)
+        #expect(h.reasons == [.darkFront, .builtInSize])
+        #expect(h.texts.isEmpty)
+        #expect(h.guess == "oven")
+        #expect(abs((h.front?.bottomAboveFloor ?? 0) - 0.85) <= 0.03)
+        let message = HouseTwinSidecar.candidateMessage(cabinet, h)
+        #expect(message.hasPrefix("수납장(RoomPlan 분류)가 가전일 수 있음: 어두운 앞면"), "\(message)")
+        #expect(message.contains("글자는 못 읽음") && message.contains("오븐"))
+    }
+
+    @Test("글자 없이 어두운 면이 빌트인 크기가 아니면(장 문·거울 반사 40cm) 후보로 보지 않는다")
+    func darkDoorNotBuiltIn() {
+        let cabinet = helper.object("storage", center: SIMD3(1, 1.05, 0.5), size: SIMD3(1.2, 2.1, 0.6))
+        let pts = helper.face(of: cabinet, plane: 0.30, x: -1.0...1.0, y: -1.04...1.04) { x, y in
+            (-0.2...0.2).contains(x) && (0.2...0.55).contains(y) ? 40 : 200
+        }
         #expect(ApplianceCandidate.annotate([cabinet], sightings: [], points: pts, floorHeight: 0)[0].applianceHint == nil)
+    }
+
+    @Test("글자 없이 바닥에 붙은 60×82 검은 문: 식기세척기로 짐작")
+    func dishwasherWithoutText() throws {
+        let cabinet = helper.object("storage", center: SIMD3(1, 0.45, 0.5), size: SIMD3(1.8, 0.9, 0.6))
+        let pts = helper.face(of: cabinet, plane: 0.30, x: -1.2...1.2, y: -0.45...0.6) { x, y in
+            (-0.3...0.3).contains(x) && (-0.36...0.46).contains(y) ? 40 : 200
+        }
+        let h = try #require(ApplianceCandidate.annotate([cabinet], sightings: [], points: pts, floorHeight: 0)[0].applianceHint)
+        #expect(h.strength == .low && h.guess == "dishwasher")
     }
 
     @Test("수납장 위 모델명은 버리고 후보로도 보지 않는다(공유기 라벨일 수 있다)")
     func modelOnly() {
-        let (cabinet, pts) = tallCabinetWithOven()
+        let (cabinet, pts) = tallCabinetWithOven(darkDoor: false)
         let text = [sighting("LSB7B04", .model, on: cabinet, at: SIMD3(0, 0.29, 0.30))]
         #expect(ApplianceCandidate.annotate([cabinet], sightings: text, points: pts, floorHeight: 0)[0].applianceHint == nil)
         #expect(ProductText.keepOnAppliances(text, objects: [cabinet]).isEmpty)

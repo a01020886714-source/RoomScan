@@ -139,6 +139,34 @@ struct ApplianceFrontTests {
         #expect(abs((f.yawDegrees ?? 0) - 4.6) <= 0.5)
     }
 
+    @Test("장보다 14cm 튀어나온 냉장고: 아래가 어둡고 점이 듬성해도 윤곽으로 바닥까지 잰다(실측: 밝기로 146cm)")
+    func proudFridgeWithLightGradient() throws {
+        // 냉장고 앞면 92×178, 상자 로컬 z = 0.25. 둘레 장 앞면은 14cm 들어간 z = 0.11, 장은 어둡다(밝기 110).
+        // 냉장고는 위가 밝고(215) 아래로 갈수록 어둡고(130), 아래 30cm는 점이 1/4
+        let fridge = object("refrigerator", center: SIMD3(0, 0.89, 1), size: SIMD3(0.96, 1.80, 0.5))
+        var pts: [ScanPoint] = []
+        for lx in stride(from: Float(-0.70), through: 0.70, by: 0.01) {
+            for ly in stride(from: Float(-0.89), through: 1.10, by: 0.01) {
+                let onFridge = abs(lx) <= 0.46 && ly <= 0.89
+                let h = ly + 0.89
+                if onFridge {
+                    if h < 0.30, Int((lx + 1) * 100) % 4 != 0 { continue }
+                    let lum = UInt8(130 + 85 * min(1, h / 1.0))
+                    let p = fridge.transform * SIMD4(lx, ly, 0.25, 1)
+                    pts.append(ScanPoint(position: SIMD3(p.x, p.y, p.z), color: SIMD3(repeating: lum)))
+                } else {
+                    let p = fridge.transform * SIMD4(lx, ly, 0.11, 1)
+                    pts.append(ScanPoint(position: SIMD3(p.x, p.y, p.z), color: SIMD3(repeating: 110)))
+                }
+            }
+        }
+        let f = try #require(ApplianceFront.measure(fridge, points: pts, floorHeight: 0))
+        #expect(f.method == .outline)
+        #expect(abs(f.height - 1.78) <= 0.03, "\(f.height)")
+        #expect(abs(f.width - 0.92) <= 0.03, "\(f.width)")
+        #expect((f.bottomAboveFloor ?? 1) <= 0.03)
+    }
+
     @Test("오븐 옆 깊은 틈은 어두워도 점이 듬성해 문에 넣지 않는다(실측: 틈까지 넣어 67cm)")
     func darkGapBesideOven() throws {
         let oven = object("oven", center: SIMD3(1, 1.165, 0.5), size: SIMD3(0.70, 0.55, 0.58))

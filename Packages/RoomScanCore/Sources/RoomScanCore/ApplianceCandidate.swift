@@ -14,9 +14,13 @@ nonisolated public struct ApplianceHint: Codable, Sendable, Equatable {
         case seriesText
         /// 글자 둘레 앞면이 둘레 장보다 어둡고 가전 크기
         case darkFront
+        /// 글자는 못 읽었지만 어두운 앞면이 빌트인 표준 크기(가로 약 60cm의 오븐·식기세척기)
+        case builtInSize
     }
 
     public enum Strength: String, Codable, Sendable {
+        /// 글자 없이 빌트인 크기의 어두운 앞면만
+        case low
         /// 글자만
         case medium
         /// 글자 + 어두운 앞면
@@ -50,8 +54,16 @@ nonisolated public enum ApplianceCandidate {
         /// 창을 옮겨 볼 범위: 글자 기준 좌우 ±x, 아래로 y·위로 x(글자는 대개 문 위·문 위쪽에 있다)
         public var search = SIMD2<Float>(0.3, 0.6)
         public var step: Float = 0.1
+        /// 글자 없이 앞면 전체를 훑을 때 창 간격. 문(가로 54cm 넘음)의 가운데 절반 안에 한 번은 들어가게
+        public var scanStep: Float = 0.15
         /// 잰 앞면 가운데가 창 가운데에서 이보다 멀면 창이 문 한쪽에 걸친 것
         public var centerAgree: Float = 0.12
+        /// 글자 없이 볼 빌트인 표준 앞면(가로 60cm 모듈). 오븐: 바닥에서 50cm 넘게 띄워 넣음, 식기세척기: 바닥에 붙음
+        public var builtInWidth: ClosedRange<Float> = 0.54...0.66
+        public var ovenHeight: ClosedRange<Float> = 0.40...0.62
+        public var ovenMinBottom: Float = 0.5
+        public var dishwasherHeight: ClosedRange<Float> = 0.70...0.90
+        public var dishwasherMaxBottom: Float = 0.2
         /// 가전 크기로 볼 앞면 가로·높이(m)
         public var width: ClosedRange<Float> = 0.35...1.0
         public var height: ClosedRange<Float> = 0.30...1.90
@@ -69,11 +81,17 @@ nonisolated public enum ApplianceCandidate {
                   !owner.isAppliance else { continue }
             byOwner[owner.id, default: []].append(s)
         }
+        let appliances = objects.filter(\.isAppliance)
         return objects.map { obj in
             guard ProductText.carriesText(obj), !obj.isAppliance else { return obj }
             var u = obj
             u.applianceHint = byOwner[obj.id].flatMap {
                 hint(for: obj, sightings: $0, points: points, floorHeight: floorHeight, options: o)
+            } ?? builtInHint(for: obj, points: points, floorHeight: floorHeight, options: o).flatMap { h in
+                // 그 어두운 앞면이 이미 RoomPlan 가전 상자 안이면(오븐 상자와 장 상자가 겹침) 따로 알리지 않는다
+                guard let f = h.front else { return h }
+                let c = obj.transform * SIMD4(f.center.x, f.center.y, f.plane, 1)
+                return ProductText.owner(of: SIMD3(c.x, c.y, c.z), in: appliances, margin: o.margin) == nil ? h : nil
             }
             return u
         }
@@ -96,51 +114,83 @@ nonisolated public enum ApplianceCandidate {
                              guess: guess(front: front, box: obj, floorHeight: floorHeight), front: front)
     }
 
+    /// 글자를 못 읽은 수납장: 앞면 전체를 창으로 훑어 빌트인 표준 크기의 어두운 앞면이 있으면 '낮음'.
+    /// 검은 장 문·거울 반사도 어둡게 보이므로 크기와 높이가 오븐·식기세척기 자리와 맞을 때만 본다(실측: 가짜 3곳은 가로 37–50cm)
+    static func builtInHint(for obj: LayeredObject, points: [ScanPoint], floorHeight: Float?,
+                            options o: Options) -> ApplianceHint? {
+        guard floorHeight != nil, obj.dimensions.x >= o.builtInWidth.lowerBound - 0.1 else { return nil }
+        let half = obj.dimensions / 2
+        var centers: [SIMD2<Float>] = []
+        for y in stride(from: -half.y, through: half.y, by: o.scanStep) {
+            for x in stride(from: -half.x, through: half.x, by: o.scanStep) { centers.append(SIMD2(x, y)) }
+        }
+        guard let f = search(obj, centers: centers, points: points, floorHeight: floorHeight, options: o, accept: { f in
+            guard o.builtInWidth.contains(f.width), let b = f.bottomAboveFloor else { return false }
+            return (o.ovenHeight.contains(f.height) && b >= o.ovenMinBottom)
+                || (o.dishwasherHeight.contains(f.height) && b <= o.dishwasherMaxBottom)
+        }) else { return nil }
+        return ApplianceHint(reasons: [.darkFront, .builtInSize], strength: .low, texts: [],
+                             guess: guess(front: f, box: obj, floorHeight: floorHeight), front: f)
+    }
+
     /// 글자 둘레에서 작은 창을 옮겨 가며 앞면을 잰다. 수납장 상자 전체로 재면 옆 장까지 한 앞면으로 본다.
     /// 창 가운데가 어두운 문 안에 들어가야 밝기로 잴 수 있으므로(글자는 문 위 조작부에 있곤 하다) 여러 자리를 본다.
-    /// 밝기로 쟀고, 둘레보다 어둡고, 가전 크기이고, 잰 앞면 가운데가 창 가운데와 맞고(창이 문 한쪽에 걸쳐 잰 값이 아님),
-    /// 글자가 그 앞면 가까이 있을 때만 돌려준다. 여러 개면 창 가운데와 가장 잘 맞는 것.
+    /// 가전 크기이고 글자가 그 앞면 가까이 있을 때만 돌려준다.
     static func darkFront(around texts: [SIMD3<Float>], in obj: LayeredObject, points: [ScanPoint],
                           floorHeight: Float?, options o: Options) -> FrontMeasure? {
-        guard !points.isEmpty, !texts.isEmpty else { return nil }
+        guard !texts.isEmpty else { return nil }
         let t = obj.transform
-        let axes = simd_float3x3(SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z),
-                                 SIMD3(t.columns.1.x, t.columns.1.y, t.columns.1.z),
-                                 SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z))
-        let toLocal = axes.transpose
-        let local = texts.map { toLocal * ($0 - t.translation) }
+        let local = texts.map { simd_float3x3(columns: (SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z),
+                                                          SIMD3(t.columns.1.x, t.columns.1.y, t.columns.1.z),
+                                                          SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z))).transpose * ($0 - t.translation) }
         let mid = SIMD2(ApplianceFront.median(local.map(\.x)), ApplianceFront.median(local.map(\.y)))
+        var centers: [SIMD2<Float>] = []
+        for dy in stride(from: -o.search.y, through: o.search.x, by: o.step) {
+            for dx in stride(from: -o.search.x, through: o.search.x, by: o.step) { centers.append(mid + SIMD2(dx, dy)) }
+        }
+        return search(obj, centers: centers, points: points, floorHeight: floorHeight, options: o) { f in
+            o.width.contains(f.width) && o.height.contains(f.height) && local.contains { p in
+                abs(p.x - f.center.x) <= f.width / 2 + o.textReach && abs(p.y - f.center.y) <= f.height / 2 + o.textReach
+            }
+        }
+    }
+
+    /// 상자 로컬 창 가운데(`centers`)마다 작은 창으로 앞면을 잰다. 밝기로 쟀고, 둘레보다 어둡고,
+    /// 잰 앞면 가운데가 창 가운데와 맞고(창이 문 한쪽에 걸쳐 잰 값이 아님), `accept`를 통과한 것 중
+    /// 창 가운데와 가장 잘 맞는 것. 앞면은 수납장 상자 로컬 좌표로 돌려준다.
+    static func search(_ obj: LayeredObject, centers: [SIMD2<Float>], points: [ScanPoint], floorHeight: Float?,
+                       options o: Options, accept: (FrontMeasure) -> Bool) -> FrontMeasure? {
         let half = obj.dimensions / 2
+        let inBox = centers.filter { abs($0.x) <= half.x && abs($0.y) <= half.y }
+        guard !points.isEmpty, !inBox.isEmpty else { return nil }
+        let t = obj.transform
+        let toLocal = simd_float3x3(SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z),
+                                    SIMD3(t.columns.1.x, t.columns.1.y, t.columns.1.z),
+                                    SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z)).transpose
+        let sizes = [o.probe, SIMD2(o.probe.x, o.probe.y * 1.75)]
         // 창이 닿을 수 있는 점만 한 번 골라 둔다(창마다 전체 점을 훑지 않게)
-        let reach = SIMD3(o.search.x + o.probe.x / 2, max(o.search.y, o.search.x) + o.probe.y, 0) + ApplianceFront.Options().window
+        let pad = SIMD2(o.probe.x, o.probe.y * 1.75) / 2 + ApplianceFront.Options().window
+        let lo = inBox.reduce(SIMD2<Float>(repeating: .infinity)) { simd_min($0, $1) } - pad
+        let hi = inBox.reduce(SIMD2<Float>(repeating: -.infinity)) { simd_max($0, $1) } + pad
         let near = points.filter { pt in
             let l = toLocal * (pt.position - t.translation)
-            return abs(l.x - mid.x) <= reach.x + o.probe.y && abs(l.y - mid.y) <= reach.y + o.probe.y
-                && abs(l.z) <= half.z + reach.z
+            return l.x >= lo.x && l.x <= hi.x && l.y >= lo.y && l.y <= hi.y
+                && abs(l.z) <= half.z + ApplianceFront.Options().window
         }
         var best: (FrontMeasure, Float)?
-        for size in [o.probe, SIMD2(o.probe.x, o.probe.y * 1.75)] {
-            for dy in stride(from: -o.search.y, through: o.search.x, by: o.step) {
-                for dx in stride(from: -o.search.x, through: o.search.x, by: o.step) {
-                    let c = SIMD2(mid.x + dx, mid.y + dy)
-                    guard abs(c.x) <= half.x, abs(c.y) <= half.y else { continue }
-                    var probe = obj
-                    var shifted = t
-                    shifted.columns.3 = t * SIMD4(c.x, c.y, 0, 1)
-                    probe.transform = shifted
-                    probe.dimensions = SIMD3(size.x, size.y, obj.dimensions.z)
-                    guard var f = ApplianceFront.measure(probe, points: near, floorHeight: floorHeight),
-                          f.method == .contrast, f.darkerThanSurround == true,
-                          o.width.contains(f.width), o.height.contains(f.height) else { continue }
-                    let off = simd_length(f.center)
-                    guard off <= o.centerAgree else { continue }
-                    // 수납장 상자 로컬 좌표로 되돌린다
-                    f.center += c
-                    let close = local.contains { p in
-                        abs(p.x - f.center.x) <= f.width / 2 + o.textReach && abs(p.y - f.center.y) <= f.height / 2 + o.textReach
-                    }
-                    if close, best == nil || off < best!.1 { best = (f, off) }
-                }
+        for size in sizes {
+            for c in inBox {
+                var probe = obj
+                var shifted = t
+                shifted.columns.3 = t * SIMD4(c.x, c.y, 0, 1)
+                probe.transform = shifted
+                probe.dimensions = SIMD3(size.x, size.y, obj.dimensions.z)
+                guard var f = ApplianceFront.measure(probe, points: near, floorHeight: floorHeight),
+                      f.method == .contrast, f.darkerThanSurround == true else { continue }
+                let off = simd_length(f.center)
+                guard off <= o.centerAgree else { continue }
+                f.center += c
+                if accept(f), best == nil || off < best!.1 { best = (f, off) }
             }
         }
         return best?.0
