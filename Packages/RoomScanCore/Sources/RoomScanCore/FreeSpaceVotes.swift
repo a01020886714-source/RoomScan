@@ -15,12 +15,15 @@ import simd
 nonisolated public struct FreeSpaceVotes: Sendable {
     public struct Options: Sendable, Equatable {
         public var voxel: Float = 0.02
-        public var margin: Float = 0.04
+        /// 찍힌 점 앞 이 거리 안은 세지 않는다. 실측 재생(87770EAC): 4cm면 냉장고 앞면 안쪽 점 6.7%를 지웠고
+        /// 6cm에서 0.8%, 가로·높이는 같았다(93×178)
+        public var margin: Float = 0.06
         public var reach: Float = 0.30
         /// 버리려면 비어 있다고 본 횟수가 이 이상이고
         public var minFree: Int = 3
-        /// 찍힌 횟수의 이 배보다 많아야 한다(진짜 모서리를 스치는 빛줄기 몇 개로는 지우지 않게)
-        public var freeRatio: Float = 2
+        /// 찍힌 횟수의 이 배보다 많아야 한다(진짜 모서리를 스치는 빛줄기 몇 개로는 지우지 않게).
+        /// 여유 6cm와 함께 1배: 실측 재생에서 2배·4cm보다 앞면을 덜 지우고 번짐은 같게 덜어 냈다
+        public var freeRatio: Float = 1
         /// 칸 수 상한(메모리). 넘으면 새 칸은 세지 않는다
         public var maxCells = 2_000_000
         /// 빛줄기와 상자 앞뒤 축 사이 cos가 이보다 작으면(72°보다 눕으면) 세지 않는다

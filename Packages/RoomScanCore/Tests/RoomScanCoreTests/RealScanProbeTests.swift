@@ -65,6 +65,10 @@ struct RealScanProbeTests {
                     ("배수1", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; return o }()),
                     ("배수1·여유6", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; o.margin = 0.06; return o }()),
                     ("배수0.5", { var o = FreeSpaceVotes.Options(); o.freeRatio = 0.5; return o }()),
+                    ("여유3", { var o = FreeSpaceVotes.Options(); o.margin = 0.03; return o }()),
+                    ("배수1·여유6·최소2", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; o.margin = 0.06; o.minFree = 2; return o }()),
+                    ("배수1·여유6·끝50", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; o.margin = 0.06; o.reach = 0.5; return o }()),
+                    ("배수1·여유6·각0", { var o = FreeSpaceVotes.Options(); o.freeRatio = 1; o.margin = 0.06; o.minCos = 0; return o }()),
                 ]
                 for (name, opt) in variants {
                     var votes = FreeSpaceVotes(options: opt)

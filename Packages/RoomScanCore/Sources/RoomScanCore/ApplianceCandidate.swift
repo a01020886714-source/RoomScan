@@ -58,6 +58,9 @@ nonisolated public enum ApplianceCandidate {
         public var step: Float = 0.1
         /// 글자 없이 앞면 전체를 훑을 때 창 간격. 문(가로 54cm 넘음)의 가운데 절반 안에 한 번은 들어가게
         public var scanStep: Float = 0.15
+        /// 자리 찾기에 쓸 점 간격(m)과, 원래 점으로 다시 잴 후보 수
+        public var searchVoxel: Float = 0.02
+        public var refineCount = 6
         /// 잰 앞면 가운데가 창 가운데에서 이보다 멀면 창이 문 한쪽에 걸친 것
         public var centerAgree: Float = 0.12
         /// 글자 없이 볼 빌트인 표준 앞면(가로 60cm 모듈). 오븐: 바닥에서 50cm 넘게 띄워 넣음, 식기세척기: 바닥에 붙음
@@ -209,23 +212,43 @@ nonisolated public enum ApplianceCandidate {
             return l.x >= lo.x && l.x <= hi.x && l.y >= lo.y && l.y <= hi.y
                 && abs(l.z) <= half.z + ApplianceFront.Options().window
         }
-        var best: (FrontMeasure, Float)?
+        // 자리 찾기는 2cm로 솎은 점으로 한다(가전 둘레는 1cm로 남겨 수십만 점이라 창마다 다 쓰면 수십 초).
+        // 찾은 자리는 원래 점으로 다시 재서 가로·높이는 1cm 점 기준으로 돌려준다
+        let coarse = Self.thinned(near, voxel: o.searchVoxel)
+        func measured(_ c: SIMD2<Float>, _ size: SIMD2<Float>, _ pts: [ScanPoint]) -> (FrontMeasure, Float)? {
+            var probe = obj
+            var shifted = t
+            shifted.columns.3 = t * SIMD4(c.x, c.y, 0, 1)
+            probe.transform = shifted
+            probe.dimensions = SIMD3(size.x, size.y, obj.dimensions.z)
+            guard var f = ApplianceFront.measure(probe, points: pts, floorHeight: floorHeight),
+                  f.method == .contrast, f.darkerThanSurround == true else { return nil }
+            let off = simd_length(f.center)
+            guard off <= o.centerAgree else { return nil }
+            f.center += c
+            return accept(f) ? (f, off) : nil
+        }
+        var found: [(c: SIMD2<Float>, size: SIMD2<Float>, off: Float)] = []
         for size in sizes {
             for c in inBox {
-                var probe = obj
-                var shifted = t
-                shifted.columns.3 = t * SIMD4(c.x, c.y, 0, 1)
-                probe.transform = shifted
-                probe.dimensions = SIMD3(size.x, size.y, obj.dimensions.z)
-                guard var f = ApplianceFront.measure(probe, points: near, floorHeight: floorHeight),
-                      f.method == .contrast, f.darkerThanSurround == true else { continue }
-                let off = simd_length(f.center)
-                guard off <= o.centerAgree else { continue }
-                f.center += c
-                if accept(f), best == nil || off < best!.1 { best = (f, off) }
+                if let (_, off) = measured(c, size, coarse) { found.append((c, size, off)) }
             }
         }
-        return best?.0
+        // 솎은 점에서 잘 맞은 순서로 원래 점에서 다시 재 처음 통과한 것(몇 개만)
+        for cand in found.sorted(by: { $0.off < $1.off }).prefix(o.refineCount) {
+            if let (f, _) = measured(cand.c, cand.size, near) { return f }
+        }
+        return nil
+    }
+
+    /// 칸마다 첫 점만 남긴다(색은 그 점 색)
+    static func thinned(_ points: [ScanPoint], voxel: Float) -> [ScanPoint] {
+        guard voxel > 0 else { return points }
+        var seen = Set<SIMD3<Int32>>()
+        seen.reserveCapacity(points.count / 4)
+        return points.filter { p in
+            seen.insert(SIMD3<Int32>((p.position / voxel).rounded(.down))).inserted
+        }
     }
 
     /// 앞면(없으면 상자) 높이와 바닥에서 높이로 짐작한다
