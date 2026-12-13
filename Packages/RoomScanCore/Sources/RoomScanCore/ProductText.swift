@@ -92,6 +92,11 @@ nonisolated public enum ProductText {
     /// 전기 정격처럼 모델명과 닮은 낱말(220V60HZ, 1500W 등)
     static let ratingUnits = ["KWH", "KW", "HZ", "MM", "CM", "KG", "V", "W", "L", "A"]
 
+    /// 부품 번호 앞에 붙는 표기. 그 뒤 낱말은 제품 모델명이 아니다(실측: 오븐 안쪽 주의 스티커 "P/No. 3850W1W117L")
+    static let partNumberPrefixes: Set<String> = ["P/NO", "PNO", "P/N", "PN", "PART", "PARTNO", "부품번호"]
+    /// 로고 그림이 글자로 읽히는 앞 글자(실측: LG 얼굴 로고 → "OLG")
+    static let logoGlyphs: Set<Character> = ["O", "0", "©", "®", "@", "Q", "("]
+
     /// 인식한 한 줄에서 제품 글자만 골라낸다. 나머지 글자는 돌려주지 않는다(버린다).
     public static func classify(_ line: String) -> [(kind: TextSighting.Kind, text: String)] {
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;:()[]{}|·•\"'"))
@@ -99,6 +104,13 @@ nonisolated public enum ProductText {
         var out: [(TextSighting.Kind, String)] = []
         var i = 0
         while i < tokens.count {
+            // 부품 번호 표기와 그 뒤 낱말은 건너뛴다
+            let head = normalized(tokens[i]).replacingOccurrences(of: ".", with: "")
+            if partNumberPrefixes.contains(head) || (i + 1 < tokens.count && head == "PART"
+                && normalized(tokens[i + 1]).hasPrefix("NO")) {
+                i += head == "PART" ? 3 : 2
+                continue
+            }
             // 두 낱말짜리 이름(SK 매직, OBJET COLLECTION)
             if i + 1 < tokens.count {
                 let pair = normalized(tokens[i] + tokens[i + 1])
@@ -106,7 +118,7 @@ nonisolated public enum ProductText {
                 if let s = series[pair] { out.append((.series, s)); i += 2; continue }
             }
             let t = normalized(tokens[i])
-            if let b = brands[t] {
+            if let b = brands[t] ?? logoBrand(t) {
                 out.append((.brand, b))
             } else if let s = series[t] {
                 out.append((.series, s))
@@ -118,13 +130,20 @@ nonisolated public enum ProductText {
         return out
     }
 
+    /// 로고 그림이 앞 글자로 붙어 읽힌 브랜드("OLG" → LG)
+    static func logoBrand(_ t: String) -> String? {
+        guard t.count >= 3, let first = t.first, logoGlyphs.contains(first) else { return nil }
+        return brands[String(t.dropFirst())]
+    }
+
     static func normalized(_ s: String) -> String {
         s.uppercased().trimmingCharacters(in: CharacterSet(charactersIn: ".-/_™®©"))
     }
 
-    /// 모델명처럼 생겼는가: 6~20자, 영문 대문자·숫자·하이픈, 글자와 숫자가 각각 2개 이상, 정격 표기가 아님
+    /// 모델명처럼 생겼는가: 6~20자, 영문 대문자·숫자·하이픈, 글자와 숫자가 각각 2개 이상, 정격 표기가 아님.
+    /// 숫자 4개로 시작하면 부품·관리 번호(3850W1W117L 등)로 본다. 가전 모델명은 영문으로 시작한다
     static func isModel(_ t: String) -> Bool {
-        guard (6...20).contains(t.count) else { return false }
+        guard (6...20).contains(t.count), !t.prefix(4).allSatisfy(\.isNumber) else { return false }
         var letters = 0, digits = 0
         for c in t.unicodeScalars {
             switch c {

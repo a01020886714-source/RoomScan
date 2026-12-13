@@ -22,6 +22,20 @@ struct ProductTextTests {
         #expect(kinds("220V60HZ 2400KWH A1B2 60Hz") == [])
     }
 
+    @Test("실측 오븐 사진: LG 로고가 'OLG'로 읽혀도 LG, 주의 스티커 부품 번호는 모델명이 아니다")
+    func realOvenPhotos() {
+        #expect(kinds("OLG") == ["brand:LG"])
+        #expect(kinds("©LG DIOS") == ["brand:LG", "series:DIOS"])
+        #expect(kinds("P/No. 3850W1W117L") == [])
+        #expect(kinds("P/N: ABC123456") == [])
+        #expect(kinds("Part No. MEZ65432101") == [])
+        #expect(kinds("3850W1W117L") == [])
+        // 로고 글자처럼 보여도 브랜드가 아니면 남기지 않는다
+        #expect(kinds("OLGA") == [])
+        // 설치 업체 스티커(전화번호·업체 이름)는 모두 버린다
+        #expect(kinds("설치관련 문의 부천 빌트인 Business Partner 032-325-1655 pantos") == [])
+    }
+
     @Test("세로로 든 아이폰: 세상 위쪽이 센서 영상 왼쪽 → 시계 방향으로 돌려 본다")
     func orientation() {
         // 카메라 x(센서 오른쪽)가 세상 아래, y(센서 위)가 세상 왼쪽인 자세
