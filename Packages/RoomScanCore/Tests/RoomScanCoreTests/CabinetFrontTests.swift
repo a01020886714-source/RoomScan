@@ -236,6 +236,51 @@ struct CabinetFrontTests {
         #expect(abs(space.dimensions.x - 0.8) < 0.05)
     }
 
+    @Test("위·아래 장 사이를 RoomPlan 오븐이 차지하면 빈 공간으로 만들지 않는다")
+    func ovenIsNotSpace() {
+        var (pts, boxes) = Self.upperLower(sides: true)
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0.4, 1.2, -0.3, 1)
+        boxes.append(LayeredObject(id: "roomplan:oven", source: .roomPlan, category: "oven", layer: .fixed, reason: "RoomPlan",
+                                   transform: t, dimensions: SIMD3(0.7, 0.55, 0.55), bottomAboveFloor: 0.92, topAboveFloor: 1.47))
+        // 검은 유리문은 LiDAR가 잘 못 봐 안쪽 깊이로 잡힌다(실측 601DC896)
+        pts = pts.filter { $0.position.y < 0.9 || $0.position.y >= 1.5 || $0.label != .structure } + pts.filter {
+            $0.position.y >= 0.9 && $0.position.y < 1.5 && $0.label == .structure }.map { var p = $0; p.label = .object; return p }
+        let out = CabinetFront.split(boxes, points: pts, floorHeight: 0)
+        #expect(out.filter(\.isSpace).isEmpty, "\(out.filter(\.isSpace).map(\.displayName))")
+    }
+
+    @Test("RoomPlan이 진열장을 바닥부터 꼭대기까지 한 상자로 잡아도 가운데 열린 단을 찾고, 유리문 칸은 뺀다")
+    func tallDisplayShelf() throws {
+        var pts: [ScanPoint] = []
+        for x in stride(from: Float(0), through: 1.4, by: 0.01) {
+            for y in stride(from: Float(0.02), through: 2.2, by: 0.01) {
+                var z: Float = 0
+                var label = PointLabel.object
+                if y >= 0.9 && y < 1.15 {
+                    // 열린 단: 가운데 물건(앞에서 5cm), 나머지는 뒤판
+                    if x >= 0.5 && x < 0.9 { z = -0.05 } else { z = -0.33; label = .structure }
+                } else if y >= 1.2 && y < 2.1, Int((x * 100).rounded()) % 30 < 9 {
+                    // 유리문 너머 선반(유리 칸 30%)
+                    z = -0.2
+                }
+                pts.append(ScanPoint(position: SIMD3(x, y, z), color: Self.white, label: label))
+                pts.append(ScanPoint(position: SIMD3(x, y, -0.37), color: Self.back, label: .structure))
+            }
+        }
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0.7, 1.1, -0.175, 1)
+        let box = LayeredObject(id: "roomplan:display", source: .roomPlan, category: "storage", layer: .fixed, reason: "RoomPlan",
+                                transform: t, dimensions: SIMD3(1.4, 2.2, 0.35), bottomAboveFloor: 0, topAboveFloor: 2.2)
+        let out = CabinetFront.split([box], points: pts, floorHeight: 0)
+        let spaces = out.filter(\.isSpace)
+        #expect(spaces.count == 1, "\(spaces.map { ($0.displayName, $0.dimensions, $0.bottomAboveFloor ?? 0) })")
+        let space = try #require(spaces.first)
+        #expect(abs((space.bottomAboveFloor ?? 0) - 0.9) < 0.04 && abs(space.dimensions.y - 0.25) < 0.05, "\(space.dimensions)")
+        #expect(space.dimensions.x > 1.3)
+        #expect(abs(space.dimensions.z - 0.33) < 0.03, "\(space.dimensions)")
+    }
+
     @Test("RoomPlan이 위·아래 장만 잡으면 그 사이 들어간 가운데 공간을 따로 만든다", arguments: [true, false])
     func spaceBetweenUpperAndLower(sides: Bool) throws {
         let (pts, boxes) = Self.upperLower(sides: sides)

@@ -334,7 +334,15 @@ nonisolated public enum CabinetFront {
         }
         // 바닥에 선 아래 장과 그 위에 떠 있는 위 장(RoomPlan 상자 둘) 사이 띠를 월드 좌표로 직접 잰다.
         // 위 장이 아래 장보다 뒤로 들어가 있어도(부엌 상부장) 잡는다(실측 328106A0: 장 앞면 격자로는 위 테두리가 앞면이 아니라 빠짐)
-        for (lower, upper) in stackedPairs(roomPlan) {
+        // 오븐·식기세척기처럼 RoomPlan이 가전으로 잡은 자리는 빈 공간이 아니다(실측 601DC896: 붙박이 오븐 앞이 깊게 잡힘)
+        let filled = roomPlan.filter { !["storage", "stove", "sink", "table", "chair", "sofa", "bed"].contains($0.category) }
+        let pairs = stackedPairs(roomPlan)
+        let tall = seeds.filter { s in
+            guard let b = s.bottomAboveFloor, let t = s.topAboveFloor else { return false }
+            return t - b >= 1.4 && !pairs.contains { $0.0.id == s.id }
+        }
+        let jobs: [(LayeredObject, LayeredObject?)] = pairs.map { ($0.0, Optional($0.1)) } + tall.map { ($0, nil) }
+        for (lower, upper) in jobs {
             guard let found = stackedSpace(lower: lower, upper: upper, points: points, floor: floor, options: o) else { continue }
             let (part, space) = found
             // 코너(ㄱ자 부엌)에서 다른 위 장과 짝지어 이미 잰 띠와 많이 겹치면(작은 쪽 부피의 30% 넘게) 큰 쪽만 남긴다
@@ -361,6 +369,8 @@ nonisolated public enum CabinetFront {
             notes[lower.id] = info
             spaces.append(space)
         }
+        // 가전 자리는 어느 길로 찾았든 빈 공간에서 뺀다
+        spaces.removeAll { sp in filled.contains { volumeShare(sp, in: $0) > 0.3 } }
         guard !replaced.isEmpty || !notes.isEmpty || !spaces.isEmpty else { return objects }
         // 사용자가 층을 고른 공간은 저장된 것을 그대로 두고, 나머지 공간은 새로 찾은 것으로 바꾼다
         let keptSpaces = spaces.filter { !keeping.contains($0.id) }
@@ -418,12 +428,16 @@ nonisolated public enum CabinetFront {
     /// 아래 장 윗면 ~ 위 장 밑면 사이 띠를 아래 장 앞면 기준으로 잰다.
     /// 앞은 아래 장의 두 긴 면 중 바깥에 점이 적은 쪽(뒤는 벽). 2cm 칸마다 가장 앞 점이 앞면에서 8cm 넘게 들어갔으면 빈 칸.
     /// 빈 칸이 30% 넘는 줄·세로줄만 남기고(상판 위 물건·옆 장 빼기), 깊이는 넓게 보인 가장 깊은 면(벽·뒤판).
-    static func stackedSpace(lower: LayeredObject, upper: LayeredObject, points: [ScanPoint], floor: Float,
+    /// `upper`가 없으면 바닥부터 높이 선 장 하나(진열장) 안의 가로 띠(열린 단)를 찾는다: 바닥 30cm 위 ~ 꼭대기 10cm 아래에서
+    /// 빈 줄 묶음을 찾되, 그 위아래 10cm는 닫혀 있어야 한다(위아래 앞면 사이에 낀 단).
+    static func stackedSpace(lower: LayeredObject, upper: LayeredObject?, points: [ScanPoint], floor: Float,
                              options o: Options) -> (CabinetPart, LayeredObject)? {
-        guard let lt = lower.topAboveFloor, let ub = upper.bottomAboveFloor else { return nil }
+        guard let lb = lower.bottomAboveFloor, let ltop = lower.topAboveFloor else { return nil }
+        let lt = upper == nil ? lb + 0.3 : ltop
+        guard let ub = upper == nil ? ltop - 0.1 : upper?.bottomAboveFloor, ub - lt >= 0.15 else { return nil }
         let t0 = simd_normalize(SIMD3<Float>(lower.transform.columns.0.x, 0, lower.transform.columns.0.z))
         var n = simd_normalize(SIMD3<Float>(lower.transform.columns.2.x, 0, lower.transform.columns.2.z))
-        let lu = extent(lower, along: t0), uu = extent(upper, along: t0)
+        let lu = extent(lower, along: t0), uu = upper.map { extent($0, along: t0) } ?? lu
         let u = Swift.max(lu.lowerBound, uu.lowerBound)...Swift.min(lu.upperBound, uu.upperBound)
         let ln = extent(lower, along: n)
         // 앞 고르기: 뒤는 벽에 붙어 있다. 두 긴 면 바로 바깥(15cm 안)·장 위 띠 높이의 벽 점(structure)이 많은 쪽이 뒤.
@@ -460,8 +474,8 @@ nonisolated public enum CabinetFront {
         let ua = simd_dot(t0, t) > 0 ? u : (-u.upperBound)...(-u.lowerBound)
         // RoomPlan 위 장 밑면이 실제보다 조금 낮게 잡히곤 해 8cm 위까지 본다(빈 줄만 남으므로 장 안으로 넘지 않는다)
         // (위 장 앞면이 아래 장 앞면과 같은 면일 때만. 위 장이 뒤로 들어가 있으면 그 밑면 아래가 곧 빈 띠의 끝)
-        let upperFront = simd_dot(upper.center, n) + upper.dimensions.z / 2
-        let top0 = abs(upperFront - front) < 0.08 ? ub + 0.08 : ub
+        let upperFront = upper.map { simd_dot($0.center, n) + $0.dimensions.z / 2 }
+        let top0 = upperFront.map { abs($0 - front) < 0.08 } == true ? ub + 0.08 : ub
         let cols = Int((ua.upperBound - ua.lowerBound) / cell), rows = Int((top0 - lt) / cell)
         guard cols >= Int(0.15 / cell), rows >= Int(0.15 / cell) else { return nil }
         var cellDepth = [Float](repeating: .infinity, count: cols * rows)
@@ -490,7 +504,26 @@ nonisolated public enum CabinetFront {
             }
             return best
         }
-        guard let rr = longest((0..<rows).map { r in share((0..<cols).map { r * cols + $0 }) >= 0.3 }) else { return nil }
+        let rowShare = (0..<rows).map { r in share((0..<cols).map { r * cols + $0 }) }
+        // 높이 선 장 하나는 유리문 너머도 30%쯤 비어 보여서(실측 601DC896), 절반 넘게 빈 줄에서 시작해 25% 넘는 줄까지만 넓힌다
+        let picked: ClosedRange<Int>?
+        if upper == nil, let core = longest(rowShare.map { $0 >= 0.5 }) {
+            var a = core.lowerBound, b = core.upperBound
+            while a > 0, rowShare[a - 1] >= 0.25 { a -= 1 }
+            while b < rows - 1, rowShare[b + 1] >= 0.25 { b += 1 }
+            picked = a...b
+        } else {
+            picked = upper == nil ? nil : longest(rowShare.map { $0 >= 0.3 })
+        }
+        guard let rr = picked else { return nil }
+        if upper == nil {
+            // 높이 선 장 하나: 띠 위아래 10cm가 닫힌 앞면이어야 한다(유리문·책장처럼 위아래로 이어 트인 곳은 빼기)
+            let edge = Int(0.1 / cell)
+            guard rr.lowerBound >= edge, rr.upperBound + edge < rows, Float(rr.count) * cell <= 0.6 else { return nil }
+            let band = rr.map { rowShare[$0] }.reduce(0, +) / Float(rr.count)
+            let around = (Array(rowShare[(rr.lowerBound - edge)..<rr.lowerBound]) + Array(rowShare[(rr.upperBound + 1)...(rr.upperBound + edge)]))
+            guard around.reduce(0, +) / Float(around.count) < 0.5 * band else { return nil }
+        }
         // 가로: 빈 세로줄 처음~끝(사이 물건이 막은 줄도 같은 공간). 전체가 35% 넘게 비어야 한다
         let openCols = (0..<cols).filter { c in share(rr.map { $0 * cols + c }) >= 0.3 }
         guard let c0 = openCols.first, let c1 = openCols.last else { return nil }
@@ -521,9 +554,10 @@ nonisolated public enum CabinetFront {
         if atLeast { part.depthAtLeast = true }
         guard let tf = part.worldTransform else { return nil }
         var space = LayeredObject(
-            id: "space:\(lower.id)~\(upper.id.suffix(8))", source: .cabinet, category: LayeredObject.spaceCategory, layer: .fixed,
-            reason: String(format: "아래 장과 위 장 사이, 아래 장 앞면보다 %.0fcm%@ 들어간 빈 공간(RoomPlan 결과에는 없음)",
-                           depth * 100, atLeast ? " 이상" : ""),
+            id: "space:\(lower.id)~\(upper.map { String($0.id.suffix(8)) } ?? "band")", source: .cabinet,
+            category: LayeredObject.spaceCategory, layer: .fixed,
+            reason: String(format: "%@ 앞면보다 %.0fcm%@ 들어간 빈 공간(RoomPlan 결과에는 없음)",
+                           upper == nil ? "장 가운데 열린 단, 장" : "아래 장과 위 장 사이, 아래 장", depth * 100, atLeast ? " 이상" : ""),
             transform: tf, dimensions: SIMD3(right - left, top - bottom, depth),
             bottomAboveFloor: bottom, topAboveFloor: top, pointCount: nil)
         space.cabinet = CabinetInfo(run: 0, index: 0, runWidth: right - left, depth: nil, parts: [part],
