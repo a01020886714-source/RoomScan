@@ -398,6 +398,11 @@ struct ResultView: View {
                 Text("가구 \(fixed.count - fixed.filter(\.isAppliance).count)").foregroundStyle(.purple)
                 let candidates = model.objects.filter { $0.applianceHint != nil }.count
                 if candidates > 0 { Text("가전 후보 \(candidates)").foregroundStyle(.teal.opacity(0.7)) }
+                let visibleObjects = showTemporary ? model.objects : model.objects.filter { $0.layer != .temporary }
+                let recesses = visibleObjects.reduce(0) { count, object in
+                    count + (object.cabinet?.parts.filter { $0.kind == .recess && $0.center != nil && $0.normal != nil }.count ?? 0)
+                }
+                if recesses > 0 { Text("열린 칸 \(recesses)").foregroundStyle(.white) }
                 Text("임시 \(model.objects(in: .temporary).count)").foregroundStyle(.yellow)
                 Text("확인 \(model.objects(in: .review).count)").foregroundStyle(.orange)
             }

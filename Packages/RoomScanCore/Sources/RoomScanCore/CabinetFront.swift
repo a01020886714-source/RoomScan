@@ -18,14 +18,27 @@ nonisolated public struct CabinetPart: Codable, Sendable, Equatable {
     public var topAboveFloor: Float
     /// 장 앞면에서 들어간 깊이(m). 같은 면이면 0 근처
     public var depth: Float
+    /// 월드 위치: 파인 곳 부피(앞면 → 깊이)의 가운데와 장 앞면 바깥 방향. 예전 파일에는 없다
+    public var center: SIMD3<Float>?
+    public var normal: SIMD3<Float>?
 
-    public init(kind: Kind, left: Float, right: Float, bottomAboveFloor: Float, topAboveFloor: Float, depth: Float) {
+    public init(kind: Kind, left: Float, right: Float, bottomAboveFloor: Float, topAboveFloor: Float, depth: Float,
+                center: SIMD3<Float>? = nil, normal: SIMD3<Float>? = nil) {
         self.kind = kind
         self.left = left
         self.right = right
         self.bottomAboveFloor = bottomAboveFloor
         self.topAboveFloor = topAboveFloor
         self.depth = depth
+        self.center = center
+        self.normal = normal
+    }
+
+    /// 파인 곳 부피 상자(가로 = 장 가로 방향, 세로 = 위, 길이 = 깊이). 월드 위치가 없으면 nil
+    public var worldTransform: simd_float4x4? {
+        guard let c = center, let n = normal else { return nil }
+        let t = SIMD3<Float>(n.z, 0, -n.x)
+        return simd_float4x4(columns: (SIMD4(t, 0), SIMD4(0, 1, 0, 0), SIMD4(n, 0), SIMD4(c, 1)))
     }
 
     public var width: Float { right - left }
@@ -112,6 +125,8 @@ nonisolated public enum CabinetFront {
         /// 세로줄 높이의 이 비율 이상이 앞면인 줄이 장 가로의 이 비율 이상
         public var minColumnFace: Float = 0.25
         public var minFaceColumns: Float = 0.8
+        /// 장 범위 세로줄: 바닥 10cm–2m 줄의 이 비율 이상에 점
+        public var minColumnFill: Float = 0.4
         /// 이보다 덜 들어가면 앞면, 이만큼 넘게 들어가면 파인 곳
         public var faceTolerance: Float = 0.06
         public var recessMin: Float = 0.08
@@ -119,6 +134,8 @@ nonisolated public enum CabinetFront {
         public var recessJoin: Float = 0.08
         /// 파인 곳·다른 색 앞면 최소 크기(가로, 높이)와 채움 비율
         public var minRecess = SIMD2<Float>(0.12, 0.12)
+        /// RoomPlan 수납장 상자 안 파인 곳(열린 칸) 최소 가로·높이
+        public var minInnerRecess: Float = 0.15
         public var minFront = SIMD2<Float>(0.20, 0.25)
         public var minFill: Float = 0.5
         public var minFrontFill: Float = 0.35
@@ -152,6 +169,20 @@ nonisolated public enum CabinetFront {
         public var voxel: Float = 0.02
         public var detailVoxel: Float = DetailRegion.detailVoxel
         public init() {}
+
+        /// RoomPlan이 수납장으로 잡은 상자 안을 볼 때: 장인 것은 이미 알므로 '장다운지' 조건을 풀고,
+        /// 문 없는 칸이 많은 장(책장·열린 사물함)도 앞면 띠만으로 본다. 높이에 맞춰 세로줄 채움도 낮춘다.
+        func forRoomPlanStorage(height: Float) -> Options {
+            var o = self
+            o.minHeight = 0.5
+            o.minWidth = 0.3
+            o.minBaseFace = 0
+            o.minFaceFill = 0.1
+            o.minColumnFace = 0.1
+            o.minFaceColumns = 0.3
+            o.minColumnFill = Swift.min(minColumnFill, 0.6 * Swift.max(height - 0.1, 0.3) / 1.9)
+            return o
+        }
     }
 
     /// 바닥에 붙은 LiDAR 덩어리 중 장 앞면이 보이는 것을 칸 물체로 바꾼다. 다른 물체는 그대로 둔다.
@@ -174,6 +205,15 @@ nonisolated public enum CabinetFront {
         }.sorted { ($0.pointCount ?? 0) > ($1.pointCount ?? 0) }
         let roomPlan = objects.filter { $0.source == .roomPlan }
         var notes: [String: CabinetInfo] = [:]
+        func hasRecess(_ id: String) -> Bool {
+            notes[id]?.parts.contains { $0.kind == .recess } == true
+        }
+        func note(_ attached: [String: CabinetInfo]) {
+            for (id, info) in attached {
+                if var old = notes[id] { old.parts += info.parts; old.counterHeight = old.counterHeight ?? info.counterHeight; notes[id] = old }
+                else { notes[id] = info }
+            }
+        }
 
         for blob in candidates {
             let blo = blob.center - blob.dimensions / 2 - 0.02
@@ -213,10 +253,7 @@ nonisolated public enum CabinetFront {
             run.runDepth = throughDepth(run, options: o)
             let runID = Int(blob.id.dropFirst("lidar:".count)) ?? 0
             let (made, attached) = Self.objects(for: run, runID: runID, floor: floor, options: o)
-            for (id, info) in attached {
-                if var old = notes[id] { old.parts += info.parts; old.counterHeight = old.counterHeight ?? info.counterHeight; notes[id] = old }
-                else { notes[id] = info }
-            }
+            note(attached)
             guard !made.isEmpty else { continue }
             var inside = 0
             for i in idx where run.contains(points[i].position) {
@@ -231,6 +268,45 @@ nonisolated public enum CabinetFront {
                 kept[blob.id] = b
                 replaced[blob.id] = [b] + made
             }
+        }
+        // RoomPlan이 수납장으로 잡은 장(사물함·책장 …)도 앞면을 봐서 열린 칸·파인 곳을 그 상자에 붙인다.
+        // 덩어리 없이 RoomPlan 상자만 있으면 위에서는 보지 않는다(실측 요청: 문 하나 열린 사물함의 칸이 안 잡힘)
+        let seeds = roomPlan.filter { r in
+            guard r.category == "storage", let b = r.bottomAboveFloor, let t = r.topAboveFloor else { return false }
+            return b <= o.floorContact && t - b >= 0.5 && Swift.max(r.dimensions.x, r.dimensions.z) >= 0.3
+        }.sorted { $0.dimensions.x * $0.dimensions.y * $0.dimensions.z > $1.dimensions.x * $1.dimensions.y * $1.dimensions.z }
+        for seed in seeds where !hasRecess(seed.id) {
+            let (slo, shi) = aabb(seed)
+            let near = roomPlan.filter { r in
+                let (a, b) = aabb(r)
+                return all(a .<= shi + 0.3) && all(b .>= slo - 0.3)
+            }
+            var lo = slo, hi = shi
+            for r in near where r.category == "storage" {
+                let (a, b) = aabb(r)
+                lo = simd_min(lo, a)
+                hi = simd_max(hi, b)
+            }
+            lo -= 0.03
+            hi += 0.03
+            var face: [ScanPoint] = []
+            var wall: [ScanPoint] = []
+            for p in points {
+                let q = p.position
+                guard all(q .>= lo), all(q .<= hi), q.y - floor >= 0.02 else { continue }
+                if p.label == .unclassified || p.label == .object { face.append(p) }
+                else if p.label == .structure, q.y - floor >= 0.05, q.y <= hi.y - 0.05 { wall.append(p) }
+            }
+            let so = o.forRoomPlanStorage(height: hi.y - floor)
+            guard face.count >= 500,
+                  var run = analyze(face, depthOnly: wall, floor: floor, options: so) else { continue }
+            run.detail = detail
+            run.boxes = near.compactMap { known($0, in: run) }
+            guard run.boxes.contains(where: { $0.id == seed.id }) else { continue }
+            run.runDepth = throughDepth(run, options: so)
+            // RoomPlan 상자가 차지한 칸의 근거만 쓴다(새 칸·가전 후보는 덩어리 쪽에서 만든다)
+            let attached = Self.objects(for: run, runID: 0, floor: floor, options: so, insideOnly: true).1
+            note(attached.filter { !hasRecess($0.key) })
         }
         guard !replaced.isEmpty || !notes.isEmpty else { return objects }
         return objects.flatMap { o -> [LayeredObject] in
@@ -267,7 +343,7 @@ nonisolated public enum CabinetFront {
         } }
         guard abs(w) <= 0.35 else { return nil }
         let bottom = o.center.y - h.y - run.floor
-        return KnownBox(id: o.id, category: o.category, u: u.0...u.1, h: bottom...(bottom + o.dimensions.y))
+        return KnownBox(id: o.id, category: o.category, u: u.0...u.1, h: bottom...(bottom + o.dimensions.y), front: w)
     }
 
     struct KnownBox {
@@ -275,6 +351,8 @@ nonisolated public enum CabinetFront {
         var category: String
         var u: ClosedRange<Float>
         var h: ClosedRange<Float>
+        /// 상자 앞면이 장 앞면에서 나온 거리(m, 들어갔으면 음수)
+        var front: Float = 0
 
         func contains(u x: Float, h y: Float) -> Bool { u.contains(x) && h.contains(y) }
     }
@@ -418,7 +496,7 @@ nonisolated public enum CabinetFront {
         let r0 = Int(0.1 / cell), r1 = Swift.min(rows - 1, Int(2.0 / cell))
         guard r1 > r0 else { return nil }
         let filled = (0..<cols).map { c in
-            Float((r0...r1).filter { depth[$0 * cols + c] != nil }.count) / Float(r1 - r0 + 1) >= 0.4
+            Float((r0...r1).filter { depth[$0 * cols + c] != nil }.count) / Float(r1 - r0 + 1) >= o.minColumnFill
         }
         var spans: [ClosedRange<Int>] = []
         var start: Int?, lastOn = -100
@@ -529,7 +607,8 @@ nonisolated public enum CabinetFront {
     }
 
     /// `cols`: 칸 하나(칸막이 사이)만 본다. 칸을 넘어 이어지면 상판 모서리 같은 띠가 옆 칸 가전과 한 조각이 된다
-    static func parts(_ run: Run, cols: ClosedRange<Int>? = nil, options o: Options) -> (recesses: [Box], fronts: [Box]) {
+    static func parts(_ run: Run, cols: ClosedRange<Int>? = nil, options o: Options,
+                      includeFronts: Bool = true) -> (recesses: [Box], fronts: [Box]) {
         let cell = run.cell
         let recesses = components(run, cols: cols, diagonal: false, include: { c, r in
             run.depth[run.k(c, r)].map { $0 >= o.recessMin } ?? false
@@ -538,6 +617,7 @@ nonisolated public enum CabinetFront {
                 Float(b.c1 - b.c0 + 1) * cell >= o.minRecess.x && Float(b.r1 - b.r0 + 1) * cell >= o.minRecess.y
                     && Float(b.cells) >= o.minFill * Float(b.area)
             }
+        guard includeFronts else { return (recesses, []) }
         // 반사·상판 모서리 같은 작은 조각(10칸 = 40cm² 미만)은 버린다
         var fronts = components(run, cols: cols, diagonal: true, include: { c, r in isOther(run, run.k(c, r), o) },
                                 join: { _, _ in true }).filter { $0.cells >= 10 }
@@ -622,7 +702,9 @@ nonisolated public enum CabinetFront {
     }
 
     /// 새 물체(장 칸·가전 후보)와, RoomPlan 상자가 차지한 칸에 붙일 근거(상자 id → 근거)
-    static func objects(for run: Run, runID: Int, floor: Float, options o: Options) -> ([LayeredObject], [String: CabinetInfo]) {
+    /// `insideOnly`: RoomPlan 상자 안의 파인 곳만 그 상자에 붙인다(RoomPlan 수납장에서 시작한 장 줄)
+    static func objects(for run: Run, runID: Int, floor: Float, options o: Options,
+                        insideOnly: Bool = false) -> ([LayeredObject], [String: CabinetInfo]) {
         let cell = run.cell
         let depth = run.runDepth ?? o.defaultDepth
         let sections = Self.sections(run, options: o)
@@ -635,16 +717,31 @@ nonisolated public enum CabinetFront {
                                            SIMD4(xz.x, floor + (h.lowerBound + h.upperBound) / 2, xz.z, 1)))
         }
         func part(_ b: Box, _ kind: CabinetPart.Kind, origin: Float) -> CabinetPart {
-            CabinetPart(kind: kind, left: run.u(b.c0) - origin, right: run.u(b.c1 + 1) - origin,
-                        bottomAboveFloor: Float(b.r0) * cell, topAboveFloor: Float(b.r1 + 1) * cell,
-                        depth: b.values.isEmpty ? 0 : ApplianceFront.median(b.values))
+            let d = b.values.isEmpty ? 0 : ApplianceFront.median(b.values)
+            let uc = (run.u(b.c0) + run.u(b.c1 + 1)) / 2
+            var c = run.t * uc + run.n * (run.face - Swift.max(d, 0) / 2)
+            c.y = floor + Float(b.r0 + b.r1 + 1) / 2 * cell
+            return CabinetPart(kind: kind, left: run.u(b.c0) - origin, right: run.u(b.c1 + 1) - origin,
+                               bottomAboveFloor: Float(b.r0) * cell, topAboveFloor: Float(b.r1 + 1) * cell,
+                               depth: d, center: c, normal: run.n)
         }
 
         var out: [LayeredObject] = []
         var attached: [String: CabinetInfo] = [:]
-        func insideKnown(_ b: Box) -> Bool {
+        func knownAt(_ b: Box) -> KnownBox? {
             let u = (run.u(b.c0) + run.u(b.c1 + 1)) / 2, h = Float(b.r0 + b.r1 + 1) / 2 * cell
-            return run.boxes.contains { $0.contains(u: u, h: h) }
+            return run.boxes.first { $0.contains(u: u, h: h) }
+        }
+        func insideKnown(_ b: Box) -> Bool { knownAt(b) != nil }
+        /// RoomPlan 수납장 안의 파인 곳(열린 사물함 칸·열린 선반)은 남긴다. 장 가장자리·꼭대기에 닿은 것은
+        /// 상자가 장보다 넓게 잡혀 벽이 보인 것일 수 있어 뺀다(칸은 양옆·위가 장 판으로 막혀 있다)
+        func keepRecess(_ b: Box) -> Bool {
+            guard let k = knownAt(b) else { return !insideOnly }
+            // 상자 앞면 자체가 장 앞면보다 들어간 것(들어간 윗장)은 파인 곳이 아니다
+            let d = b.values.isEmpty ? 0 : ApplianceFront.median(b.values)
+            return k.category == "storage" && b.c0 > run.span.lowerBound + 1 && b.c1 < run.span.upperBound - 1
+                && b.r1 < run.rows - 2 && d > -k.front + o.recessMin
+                && Float(b.c1 - b.c0 + 1) * cell >= o.minInnerRecess && Float(b.r1 - b.r0 + 1) * cell >= o.minInnerRecess
         }
         for (si, sec) in sections.enumerated() {
             let index = si + 1
@@ -655,9 +752,9 @@ nonisolated public enum CabinetFront {
             let covering = run.boxes.filter { b in
                 Swift.min(b.u.upperBound, su.upperBound) - Swift.max(b.u.lowerBound, su.lowerBound) >= 0.5 * secWidth
             }
-            let (allRecesses, allFronts) = parts(run, cols: sec, options: o)
+            let (allRecesses, allFronts) = parts(run, cols: sec, options: o, includeFronts: !insideOnly)
             // RoomPlan 상자 안의 파인 곳·다른 색 앞면(냉장고 문 등)은 이미 잡힌 것
-            let recesses = allRecesses.filter { !insideKnown($0) }
+            let recesses = allRecesses.filter(keepRecess)
             let secFronts = allFronts.filter { !insideKnown($0) }
             let secRecess = recesses.map { part($0, .recess, origin: mid) }
             var storageH: ClosedRange<Float> = 0...run.top
@@ -709,18 +806,26 @@ nonisolated public enum CabinetFront {
             if !covering.isEmpty {
                 // RoomPlan이 잡은 칸: 상자는 그대로 두고 근거만 아래 수납장(없으면 싱크대) 상자에 붙인다
                 out += appliances
-                let target = covering.filter { $0.category == "storage" }.min { $0.h.lowerBound < $1.h.lowerBound }
+                // 파인 곳은 그 자리를 담은 수납장 상자에(사물함이 상자 여러 개로 잡혀도 제 칸에), 나머지는 가장 아래 수납장에
+                let lowest = covering.filter { $0.category == "storage" }.min { $0.h.lowerBound < $1.h.lowerBound }
                     ?? covering.first { $0.category == "sink" }
-                if let target, !secRecess.isEmpty || counter != nil {
-                    let off = mid - (target.u.lowerBound + target.u.upperBound) / 2
-                    let shifted = secRecess.map { r -> CabinetPart in
-                        var r = r
-                        r.left += off
-                        r.right += off
-                        return r
-                    }
-                    attached[target.id] = CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
-                                                      parts: shifted, counterHeight: counter, gaps: [])
+                var byTarget: [String: (KnownBox, [CabinetPart])] = [:]
+                for (b, r) in zip(recesses, secRecess) {
+                    let k = knownAt(b).flatMap { $0.category == "storage" ? $0 : nil } ?? (insideOnly ? nil : lowest)
+                    guard let k else { continue }
+                    let off = mid - (k.u.lowerBound + k.u.upperBound) / 2
+                    var r = r
+                    r.left += off
+                    r.right += off
+                    byTarget[k.id, default: (k, [])].1.append(r)
+                }
+                if !insideOnly, let lowest, counter != nil, byTarget[lowest.id] == nil { byTarget[lowest.id] = (lowest, []) }
+                for (id, (_, parts)) in byTarget {
+                    var info = attached[id] ?? CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
+                                                           parts: [], counterHeight: nil, gaps: [])
+                    info.parts += parts
+                    if id == lowest?.id { info.counterHeight = info.counterHeight ?? counter }
+                    attached[id] = info
                 }
                 continue
             }

@@ -109,6 +109,61 @@ struct CabinetFrontTests {
         #expect(out.contains { $0.applianceHint?.guess == "waterPurifier" })
     }
 
+    /// 사진(사무실 사물함)과 같은 꼴: 2.4×1.9m 흰 사물함 전체를 RoomPlan이 수납장 상자 하나로 잡았고,
+    /// 문 하나(가로 1.2–1.55, 높이 1.45–1.8)가 열려 안 칸(깊이 42cm)이 보이며 문짝은 앞으로 35cm 열려 있다.
+    static func lockers(open: Bool = true) -> ([ScanPoint], LayeredObject) {
+        var pts: [ScanPoint] = []
+        let cubby = { (x: Float, y: Float) in open && x >= 1.2 && x < 1.55 && y >= 1.45 && y < 1.8 }
+        for x in stride(from: Float(0), through: 2.4, by: 0.01) {
+            for y in stride(from: Float(0.02), through: 1.9, by: 0.01) {
+                pts.append(ScanPoint(position: SIMD3(x, y, cubby(x, y) ? -0.42 : 0), color: Self.white, label: .object))
+            }
+        }
+        if open {
+            for z in stride(from: Float(0.01), through: 0.35, by: 0.01) {
+                for y in stride(from: Float(1.45), to: 1.8, by: 0.01) {
+                    pts.append(ScanPoint(position: SIMD3(1.19, y, z), color: Self.white, label: .object))
+                }
+            }
+        }
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(1.2, 0.95, -0.225, 1)
+        let box = LayeredObject(id: "roomplan:lockers", source: .roomPlan, category: "storage", layer: .fixed,
+                                reason: "RoomPlan", transform: t, dimensions: SIMD3(2.4, 1.9, 0.45),
+                                bottomAboveFloor: 0, topAboveFloor: 1.9)
+        return (pts, box)
+    }
+
+    @Test("RoomPlan이 잡은 사물함도 열린 칸을 찾아 그 상자에 붙인다(크기·깊이·3D 자리)",
+          arguments: [false, true])
+    func findsOpenLocker(userEdited: Bool) throws {
+        let (pts, box) = Self.lockers()
+        let out = CabinetFront.split([box], points: pts, floorHeight: 0, keeping: userEdited ? [box.id] : [])
+        let lockers = try #require(out.first { $0.id == box.id })
+        #expect(lockers.dimensions == box.dimensions)
+        let recesses = lockers.cabinet?.parts.filter { $0.kind == .recess } ?? []
+        #expect(recesses.count == 1)
+        let r = try #require(recesses.first)
+        #expect(abs(r.width - 0.35) < 0.04 && abs(r.height - 0.35) < 0.04, "\(r.width) \(r.height)")
+        #expect(abs(r.depth - 0.42) < 0.03)
+        #expect(abs(r.bottomAboveFloor - 1.45) < 0.03)
+        // 3D: 칸 부피 가운데 (1.375, 1.625, -0.21)
+        let c = try #require(r.center)
+        #expect(simd_distance(c, SIMD3(1.375, 1.625, -0.21)) < 0.04, "\(c)")
+        let m = try #require(r.worldTransform)
+        #expect(abs(simd_dot(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z), SIMD3(0, 0, 1)) - 1) < 0.01)
+        #expect(lockers.cabinet?.depth.map { abs($0 - 0.42) < 0.03 } == true)
+        #expect(!out.contains { $0.source == .cabinet })
+    }
+
+    @Test("문이 다 닫힌 사물함에는 파인 곳을 붙이지 않는다")
+    func closedLockersHaveNoRecess() {
+        let (pts, box) = Self.lockers(open: false)
+        let out = CabinetFront.split([box], points: pts, floorHeight: 0)
+        let parts = out.first { $0.id == box.id }?.cabinet?.parts ?? []
+        #expect(parts.isEmpty)
+    }
+
     @Test("틈이 없으면 0으로 잰다")
     func noGap() throws {
         let pts = Self.cabinet(gap: 0)

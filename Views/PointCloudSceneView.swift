@@ -438,6 +438,21 @@ struct PointCloudSceneView: UIViewRepresentable {
         node.simdTransform = o.transform
         node.name = o.id
         node.categoryBitMask = objectCategory
+        // 장 안 파인 곳(열린 칸·열린 선반)을 흰 선 상자로 그린다. 누르기는 바깥 상자가 받는다(이름 없음)
+        let inverse = o.transform.inverse
+        for p in o.cabinet?.parts ?? [] where p.kind == .recess {
+            guard let world = p.worldTransform else { continue }
+            let box = SCNBox(width: CGFloat(max(p.width, 0.02)), height: CGFloat(max(p.height, 0.02)),
+                             length: CGFloat(max(p.depth, 0.02)), chamferRadius: 0)
+            let m = material(.white)
+            m.fillMode = .lines
+            m.readsFromDepthBuffer = false
+            box.materials = [m]
+            let child = SCNNode(geometry: box)
+            child.simdTransform = inverse * world
+            child.renderingOrder = 10
+            node.addChildNode(child)
+        }
         return node
     }
 
