@@ -175,6 +175,7 @@ nonisolated public enum ObjectEvidence {
                                 points: [ScanPoint], floorHeight: Float?) -> [LayeredObject] {
         let read = ProductText.annotate(objects, sightings: text)
         let detected = ObjectDetection.annotate(read, sightings: detections)
-        return ApplianceCandidate.annotate(detected, sightings: text, points: points, floorHeight: floorHeight)
+        return CabinetFront.strengthen(
+            ApplianceCandidate.annotate(detected, sightings: text, points: points, floorHeight: floorHeight))
     }
 }

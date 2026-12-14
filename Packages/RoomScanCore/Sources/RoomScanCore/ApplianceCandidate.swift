@@ -18,6 +18,10 @@ nonisolated public struct ApplianceHint: Codable, Sendable, Equatable {
         case builtInSize
         /// 기기 안 물체 탐지기가 여러 번 가전(오븐·냉장고·전자레인지)으로 봄
         case detector
+        /// 장 앞면과 같은 면인데 둘레 장과 색이 다른 앞면(`CabinetFront`)
+        case colorFront
+        /// 바닥에 서 있는 좁고 키 큰 앞면(서 있는 정수기 크기)
+        case purifierSize
     }
 
     public enum Strength: String, Codable, Sendable {

@@ -8,6 +8,47 @@ import simd
 /// 실제 집 데이터는 저장소에 넣지 않는다(TestData/는 git 제외).
 @Suite("실제 스캔 확인(환경 변수 있을 때만)")
 struct RealScanProbeTests {
+    @Test("장 앞면 칸 출력", .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
+    func cabinets() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects, !loaded.points.isEmpty else { continue }
+            let rules = ObjectLayering.classify(structure: loaded.structure, clusters: meta.clusters, floorHeight: file.floorHeight)
+            let clock = ContinuousClock()
+            var split: [LayeredObject] = []
+            let took = clock.measure {
+                split = CabinetFront.split(rules, points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight)
+            }
+            let all = ObjectEvidence.annotate(split, text: loaded.textSightings, detections: loaded.detections,
+                                              points: loaded.points, floorHeight: file.floorHeight)
+            print("[cab] \(meta.id.uuidString.prefix(8)) 물체 \(rules.count)→\(all.count) \(took)")
+            for o in all where o.source == .cabinet {
+                var line = String(format: "[cab]  %@ %@ 상자 %.0f×%.0f×%.0f 바닥 %.0f–%.0f", o.displayName, o.layer.rawValue,
+                                  o.dimensions.x * 100, o.dimensions.y * 100, o.dimensions.z * 100,
+                                  (o.bottomAboveFloor ?? 0) * 100, (o.topAboveFloor ?? 0) * 100)
+                if let c = o.cabinet {
+                    line += String(format: " | 장 가로 %.0f 깊이 %@", c.runWidth * 100, c.depth.map { String(format: "%.0f", $0 * 100) } ?? "-")
+                    if let h = c.counterHeight { line += String(format: " 상판 %.0f", h * 100) }
+                    for p in c.parts {
+                        line += String(format: "\n[cab]     %@ x %.0f…%.0f 바닥 %.0f–%.0f (%.0f×%.0f) 깊이 %.0f", p.kind.rawValue,
+                                       p.left * 100, p.right * 100, p.bottomAboveFloor * 100, p.topAboveFloor * 100,
+                                       p.width * 100, p.height * 100, p.depth * 100)
+                    }
+                    for g in c.gaps { line += String(format: "\n[cab]     틈 %@ %.1fcm (점 간격 %.1f)", g.side.rawValue, g.width * 100, g.resolution * 100) }
+                }
+                if let h = o.applianceHint { line += "\n[cab]     hint \(h.reasons.map(\.rawValue)) \(h.strength.rawValue) guess \(h.guess ?? "-")" }
+                if let d = o.detected { line += "\n[cab]     인식 \(d.label) \(d.count)/\(d.total)" }
+                print(line)
+            }
+            for o in all where o.source == .lidar {
+                print(String(format: "[cab]  남은 %@ %@ %.0f×%.0f×%.0f %@", o.displayName, o.layer.rawValue,
+                             o.dimensions.x * 100, o.dimensions.y * 100, o.dimensions.z * 100, o.reason))
+            }
+        }
+    }
+
     @Test("가전 앞면·자리 깊이 출력",
           .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_REAL_SCANS"] != nil))
     func probe() throws {

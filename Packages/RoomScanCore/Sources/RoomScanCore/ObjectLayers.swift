@@ -27,6 +27,8 @@ nonisolated public enum ObjectSource: String, Codable, Sendable {
     case roomPlan
     /// RoomPlan이 분류하지 않은 LiDAR 점 덩어리
     case lidar
+    /// RoomPlan이 못 잡은 붙박이장을 LiDAR 앞면으로 나눈 칸·그 안의 가전 후보(`CabinetFront`)
+    case cabinet
 }
 
 nonisolated public enum LayerDecision: String, Codable, Sendable {
@@ -64,6 +66,10 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
     public var applianceHint: ApplianceHint?
     /// 기기 안 물체 탐지기로 본 이름(가장 많이 본 것). 못 봤으면 nil
     public var detected: DetectedLabel?
+    /// 장 앞면으로 나눈 칸의 근거(파인 곳·다른 색 앞면·틈). 장 칸·가전 후보만
+    public var cabinet: CabinetInfo?
+    /// 사용자가 3D·목록에서 고른 종류(정수기·냉장고 …). 규칙이 다시 돌아도 남는다
+    public var userCategory: String?
 
     public init(id: String, source: ObjectSource, category: String, confidence: String = "",
                 layer: ObjectLayer, decidedBy: LayerDecision = .rule, reason: String,
@@ -93,17 +99,32 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
 
     public var center: SIMD3<Float> { transform.translation }
 
+    /// 판단에 쓰는 종류: 사용자가 고른 종류가 있으면 그것, 없으면 RoomPlan·규칙 분류
+    public var kind: String { userCategory ?? category }
+
     /// 집에 설치된 가전(빌트인일 수 있음). 임시 물체로 바꿔도 하우스트윈에는 기존 가전으로 남긴다.
-    public var isAppliance: Bool { source == .roomPlan && ObjectLayering.applianceCategories.contains(category) }
+    /// RoomPlan이 가전으로 분류했거나, 사용자가 가전 종류로 골랐을 때
+    public var isAppliance: Bool {
+        ObjectLayering.applianceCategories.contains(kind) && (source == .roomPlan || userCategory != nil)
+    }
 
     /// 화면에 보일 이름
     public var displayName: String {
-        source == .lidar ? "미분류 덩어리 #\(id.dropFirst("lidar:".count))" : ObjectLayering.koreanName(category)
+        if let userCategory { return ObjectLayering.koreanName(userCategory) }
+        switch source {
+        case .roomPlan: return ObjectLayering.koreanName(category)
+        case .lidar: return "미분류 덩어리 #\(id.dropFirst("lidar:".count))"
+        case .cabinet:
+            let number = cabinet.map { "\($0.run)-\($0.index)" } ?? String(id.dropFirst("cabinet:".count))
+            if category == "storage" { return "수납장 칸 \(number)" }
+            return "가전 후보 \(number)" + (applianceHint?.guess.map { " (\(ObjectLayering.koreanName($0))?)" } ?? "")
+        }
     }
 
     enum CodingKeys: String, CodingKey {
         case id, source, category, confidence, layer, decidedBy, reason, transform, dimensions
         case bottomAboveFloor, topAboveFloor, pointCount, front, readText, bay, opening, applianceHint, detected
+        case cabinet, userCategory
     }
 
     public init(from decoder: any Decoder) throws {
@@ -130,6 +151,8 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         opening = try c.decodeIfPresent(ApplianceOpening.self, forKey: .opening)
         applianceHint = try c.decodeIfPresent(ApplianceHint.self, forKey: .applianceHint)
         detected = try c.decodeIfPresent(DetectedLabel.self, forKey: .detected)
+        cabinet = try c.decodeIfPresent(CabinetInfo.self, forKey: .cabinet)
+        userCategory = try c.decodeIfPresent(String.self, forKey: .userCategory)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -152,6 +175,8 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         try c.encodeIfPresent(opening, forKey: .opening)
         try c.encodeIfPresent(applianceHint, forKey: .applianceHint)
         try c.encodeIfPresent(detected, forKey: .detected)
+        try c.encodeIfPresent(cabinet, forKey: .cabinet)
+        try c.encodeIfPresent(userCategory, forKey: .userCategory)
     }
 }
 
@@ -187,10 +212,16 @@ nonisolated public struct ObjectLayerFile: Codable, Sendable, Equatable {
 nonisolated public enum ObjectLayering {
     /// 규칙을 바꾸면 올린다. 저장된 규칙 결과는 다시 열 때 새 규칙으로 바뀌고, 사용자가 고른 층은 남는다.
     /// 2: 키 큰 수납장 위에 얹힌 작은 덩어리를 임시 물체로
-    public static let rulesVersion = 2
+    /// 3: RoomPlan이 못 잡은 붙박이장을 앞면으로 칸·가전 후보로 나눔, 사용자가 고른 종류
+    public static let rulesVersion = 3
 
     /// 기존 가전으로 보는 RoomPlan 분류. TV는 옮길 수 있어 넣지 않는다.
-    public static let applianceCategories: Set<String> = ["refrigerator", "oven", "dishwasher", "washerDryer", "stove"]
+    public static let applianceCategories: Set<String> = ["refrigerator", "oven", "dishwasher", "washerDryer", "stove",
+                                                          "waterPurifier", "microwave"]
+
+    /// 사용자가 고를 수 있는 종류(가전 먼저). 고른 종류를 지우면 원래 분류로 돌아간다
+    public static let userChoices = ["refrigerator", "waterPurifier", "oven", "microwave", "dishwasher",
+                                     "washerDryer", "stove", "storage", "table", "chair", "sofa", "bed"]
 
     public struct Rules: Sendable {
         /// 바닥에서 이만큼 안에서 시작하면 바닥에 놓인 것으로 본다
@@ -312,13 +343,16 @@ nonisolated public enum ObjectLayering {
         }
     }
 
-    /// 사용자가 고른 층은 유지하고, 나머지는 지금 규칙 결과를 쓴다. 사라진 물체의 선택은 버린다.
+    /// 사용자가 고른 층·종류는 유지하고, 나머지는 지금 규칙 결과를 쓴다. 사라진 물체의 선택은 버린다.
     public static func merge(rules: [LayeredObject], saved: [LayeredObject]) -> [LayeredObject] {
         let userChoices = Dictionary(saved.filter { $0.decidedBy == .user }.map { ($0.id, $0.layer) },
                                      uniquingKeysWith: { _, last in last })
+        let kinds = Dictionary(saved.compactMap { o in o.userCategory.map { (o.id, $0) } },
+                               uniquingKeysWith: { _, last in last })
         return rules.map { o in
-            guard let layer = userChoices[o.id] else { return o }
             var u = o
+            u.userCategory = kinds[o.id]
+            guard let layer = userChoices[o.id] else { return u }
             u.layer = layer
             u.decidedBy = .user
             return u
@@ -328,7 +362,9 @@ nonisolated public enum ObjectLayering {
     static func order(_ o: LayeredObject) -> Int {
         switch o.source {
         case .roomPlan: 0
-        case .lidar: 1 + (Int(o.id.dropFirst("lidar:".count)) ?? 0)
+        // 장 칸은 그 장이 들어 있던 덩어리 자리에(칸 순서대로)
+        case .cabinet: 1 + (o.cabinet?.run ?? 0) * 1000 + (o.cabinet?.index ?? 0) * 10 + (o.category == "storage" ? 0 : 1)
+        case .lidar: 1 + (Int(o.id.dropFirst("lidar:".count)) ?? 0) * 1000
         }
     }
 
@@ -348,6 +384,7 @@ nonisolated public enum ObjectLayering {
         case "oven": "오븐"
         case "dishwasher": "식기세척기"
         case "microwave": "전자레인지"
+        case "waterPurifier": "정수기"
         case "toaster": "토스터"
         case "washerDryer": "세탁기·건조기"
         case "sink": "싱크대"

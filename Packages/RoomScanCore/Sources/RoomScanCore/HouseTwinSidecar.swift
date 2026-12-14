@@ -141,6 +141,46 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         }
     }
 
+    /// RoomPlan이 못 잡은 붙박이장 칸과 그 안의 가전 후보(LiDAR 앞면으로 나눔). RoomPlan.usdz에는 없다.
+    /// 상자: 가운데·방향(yaw, RoomPlan 상자와 같은 방식)·크기(가로·높이·깊이). 깊이를 모르면 `depthKnown` false(60cm로 둠)
+    public struct Cabinet: Codable, Sendable, Equatable {
+        public var id: String
+        /// `storage` 장 칸 · `applianceCandidate` 장 앞면에서 색이 다른 가전 후보 · 사용자가 고른 종류(정수기 등)
+        public var kind: String
+        /// 사용자가 직접 고른 종류. 없으면 null
+        public var userCategory: String?
+        /// 가전 후보일 때 크기로 짐작한 종류(정수기·오븐 …). 모르면 null
+        public var guess: String?
+        public var hideRequested: Bool
+        public var center: SIMD3<Float>
+        public var yawDegrees: Float
+        public var box: SIMD3<Float>
+        public var depthKnown: Bool
+        public var scannedMM: Millimeters
+        /// 파인 곳·다른 색 앞면·상판 높이·옆 틈(칸 로컬 x, 바닥에서 높이, m)
+        public var info: CabinetInfo
+
+        enum CodingKeys: String, CodingKey {
+            case id, kind, userCategory, guess, hideRequested, center, yawDegrees, box, depthKnown, info
+            case scannedMM = "scanned_mm"
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(kind, forKey: .kind)
+            try c.encode(userCategory, forKey: .userCategory)
+            try c.encode(guess, forKey: .guess)
+            try c.encode(hideRequested, forKey: .hideRequested)
+            try c.encode(center, forKey: .center)
+            try c.encode(yawDegrees, forKey: .yawDegrees)
+            try c.encode(box, forKey: .box)
+            try c.encode(depthKnown, forKey: .depthKnown)
+            try c.encode(scannedMM, forKey: .scannedMM)
+            try c.encode(info, forKey: .info)
+        }
+    }
+
     public struct Wall: Codable, Sendable, Equatable {
         public var roomPlanID: UUID
         public var number: Int
@@ -166,8 +206,13 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             case applianceModel
             /// 장 입구 가로를 못 잼(양옆 장 끝 중 못 찾은 쪽이 있음)
             case applianceOpening
-            /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽어 가전일 수 있음(target은 수납장 id)
+            /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽어 가전일 수 있음(target은 수납장 id).
+            /// 장 앞면에서 색이 다른 앞면(target은 `cabinet:` id)도 여기
             case applianceCandidate
+            /// 장 칸 깊이(열린 칸 안쪽까지 못 봄)
+            case cabinetDepth
+            /// 가전 후보 옆 틈이 점 간격보다 좁아 못 잼
+            case cabinetGap
             /// 벽을 거의 못 봄
             case wallUnseen
             /// 벽 일부 구간을 못 봄
@@ -196,6 +241,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
     public var ceilingFromPoints: Bool
     public var alignment: AlignmentReport?
     public var appliances: [Appliance]
+    public var cabinets: [Cabinet]
     public var walls: [Wall]
     public var unknowns: [Unknown]
 
@@ -221,7 +267,15 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         if hint.reasons.contains(.detector), let d = obj.detected {
             why.append("물체 인식 \(d.koreanName) \(d.count)회")
         }
+        if hint.reasons.contains(.colorFront), let f = hint.front {
+            why.removeAll { $0.hasPrefix("어두운 앞면") }
+            why.append(String(format: "장 앞면에서 둘레 장과 색이 다른 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100))
+        }
+        if hint.reasons.contains(.purifierSize) { why.append("바닥에 선 좁고 키 큰 크기") }
         let guess = hint.guess.map { " \(ObjectLayering.koreanName($0))일 수 있습니다." } ?? ""
+        if obj.source == .cabinet {
+            return "\(obj.displayName): \(why.joined(separator: ", "))." + guess + " 확인 전에는 종류를 정하지 않습니다(사용자가 고를 수 있음)."
+        }
         return "\(ObjectLayering.koreanName(obj.category))(RoomPlan 분류)가 가전일 수 있음: \(why.joined(separator: ", "))." + guess
             + " 확인 전에는 수납장으로 둡니다."
     }
@@ -246,7 +300,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
 
         let appliances = objects.filter(\.isAppliance).compactMap { obj -> Appliance? in
             guard let uuid = UUID(uuidString: String(obj.id.dropFirst("roomplan:".count))) else { return nil }
-            let name = ObjectLayering.koreanName(obj.category)
+            let name = ObjectLayering.koreanName(obj.kind)
             let t = obj.transform
             let yaw = atan2(-t.columns.0.z, t.columns.0.x) * 180 / .pi
             var front: Front?
@@ -256,7 +310,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                               topAboveFloor: f.topAboveFloor, center: SIMD3(c.x, c.y, c.z), method: f.method)
             }
             let size: Millimeters
-            if ApplianceFront.frontCategories.contains(obj.category) {
+            if ApplianceFront.frontCategories.contains(obj.kind) {
                 // 앞면이 보이는 가전: 깊이는 장 안에 묻혀 모른다
                 size = Millimeters(meters: front?.width ?? obj.dimensions.x, front?.height ?? obj.dimensions.y, nil)
                 unknowns.append(Unknown(kind: .applianceDepth, target: obj.id,
@@ -288,15 +342,38 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                 }
                 unknowns.append(Unknown(kind: .applianceModel, target: obj.id, message: message))
             }
-            return Appliance(roomPlanID: uuid, category: obj.category, confidence: obj.confidence,
+            return Appliance(roomPlanID: uuid, category: obj.kind, confidence: obj.confidence,
                              inUSDZ: true, hideRequested: obj.layer == .temporary,
                              center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
                              scannedMM: size,
                              sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
                              bay: obj.bay.map(Bay.init), opening: obj.opening)
         }
+        let cabinets = objects.filter { $0.source == .cabinet || ($0.userCategory != nil && $0.source != .roomPlan) }
+            .compactMap { obj -> Cabinet? in
+                guard let info = obj.cabinet else { return nil }
+                let t = obj.transform
+                let kind = obj.userCategory ?? (obj.category == "storage" ? "storage" : "applianceCandidate")
+                // 장 칸 깊이는 열린 칸 안쪽까지 봤을 때만 안다. 가전 후보는 앞면만 보여 깊이를 모른다
+                let depthKnown = info.depth != nil && obj.category == "storage"
+                if obj.category == "storage", !depthKnown {
+                    unknowns.append(Unknown(kind: .cabinetDepth, target: obj.id,
+                                            message: "\(obj.displayName) 깊이: 열린 칸 안쪽까지 못 봐 모릅니다(상자는 60cm로 둠)."))
+                }
+                for g in info.gaps where g.width < g.resolution {
+                    unknowns.append(Unknown(kind: .cabinetGap, target: obj.id,
+                                            message: String(format: "%@ %@ 틈: %.0fcm 미만이라 점 간격(%.0fcm)으로는 못 잽니다.",
+                                                            obj.displayName, g.side.koreanName, g.resolution * 100, g.resolution * 100)))
+                }
+                return Cabinet(id: obj.id, kind: kind, userCategory: obj.userCategory, guess: obj.applianceHint?.guess,
+                               hideRequested: obj.layer == .temporary, center: t.translation,
+                               yawDegrees: atan2(-t.columns.0.z, t.columns.0.x) * 180 / .pi, box: obj.dimensions,
+                               depthKnown: depthKnown,
+                               scannedMM: Millimeters(meters: obj.dimensions.x, obj.dimensions.y, depthKnown ? obj.dimensions.z : nil),
+                               info: info)
+            }
         for obj in objects {
-            guard let hint = obj.applianceHint else { continue }
+            guard let hint = obj.applianceHint, obj.userCategory == nil else { continue }
             unknowns.append(Unknown(kind: .applianceCandidate, target: obj.id, message: Self.candidateMessage(obj, hint)))
         }
 
@@ -331,7 +408,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
 
         return HouseTwinSidecar(scan: scan, floorHeight: floorHeight, ceilingAboveFloor: ceiling,
                                 ceilingFromPoints: levels?.ceilingFromPoints ?? false, alignment: alignment,
-                                appliances: appliances, walls: wallItems, unknowns: unknowns)
+                                appliances: appliances, cabinets: cabinets, walls: wallItems, unknowns: unknowns)
     }
 
     /// 가전 깊이 안내. 자리 깊이를 쟀으면 함께 적는다(제품 깊이는 여전히 모른다)

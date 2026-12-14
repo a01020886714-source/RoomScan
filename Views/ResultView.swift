@@ -68,6 +68,13 @@ final class ResultModel {
         persist()
     }
 
+    /// 종류를 직접 고른다(정수기·냉장고 …). nil이면 원래 분류로 돌아간다
+    func setKind(_ kind: String?, for id: String) {
+        guard let i = objects.firstIndex(where: { $0.id == id }), objects[i].userCategory != kind else { return }
+        objects[i].userCategory = kind
+        persist()
+    }
+
     /// 저장은 스캔마다 순서대로 한 번에 하나씩 (빠르게 여러 번 바꿔도 마지막 선택이 남는다)
     private func persist() {
         guard let scanID, let store else { return }
@@ -129,7 +136,9 @@ final class ResultModel {
             metadata.alignment = a.alignment
             metadata.analysisVersion = ScanMetadata.currentAnalysisVersion
             metadata.notes += notes + ["새 분석(5cm 덩어리 나누기·물체 층)으로 다시 분석했습니다. RoomPlan 원본(room.json·room.usdz)은 그대로입니다."]
-            let rules = ObjectLayering.classify(structure: loaded.structure, clusters: a.clusters, floorHeight: a.floorHeight)
+            let rules = CabinetFront.split(
+                ObjectLayering.classify(structure: loaded.structure, clusters: a.clusters, floorHeight: a.floorHeight),
+                points: a.points, structure: loaded.structure, floorHeight: a.floorHeight)
             // 덩어리 번호가 바뀌었으므로 RoomPlan 물체에 고른 층만 이어 간다
             let merged = ObjectLayering.merge(rules: rules, saved: saved.filter { $0.source == .roomPlan })
             let fronted = ApplianceBay.annotate(
@@ -158,7 +167,11 @@ final class ResultModel {
             // 점이 없으면(구조만) 벽 아래 높이를 쓴다 — 새 스캔 저장과 같은 방식
             floor = StructureAnalysis.estimatedLevels(points: loaded.points, walls: walls).floor
         }
-        let rules = ObjectLayering.classify(structure: loaded.structure, clusters: metadata.clusters, floorHeight: floor)
+        // 사용자가 직접 고른 덩어리는 나누지 않는다(나누면 id가 바뀌어 선택이 사라진다)
+        let chosen = Set(saved.filter { $0.decidedBy == .user || $0.userCategory != nil }.map(\.id))
+        let rules = CabinetFront.split(
+            ObjectLayering.classify(structure: loaded.structure, clusters: metadata.clusters, floorHeight: floor),
+            points: loaded.points, structure: loaded.structure, floorHeight: floor, keeping: chosen)
         // 가전 앞면·자리 깊이는 점에서 매번 다시 잰다(측정 방식이 바뀌면 예전 스캔에도 반영). 바뀌었을 때만 저장된다
         let merged = ObjectLayering.merge(rules: rules, saved: saved)
         let fronted = ApplianceBay.annotate(
@@ -238,6 +251,7 @@ struct ResultView: View {
         #endif
     }()
     @State private var selectedObjectID: String?
+    @State private var kindTargetID: String?
     @State private var measuring = false
     @State private var measurePoints: [SIMD3<Float>] = []
     @State private var showSpace: Bool = {
@@ -278,8 +292,14 @@ struct ResultView: View {
                                 model.setLayer(layer, for: o.id)
                             }
                         }
+                        Button("종류 바꾸기…") { kindTargetID = o.id }
                     } message: { o in
                         Text(o.summary)
+                    }
+                    .confirmationDialog(kindTargetID.flatMap(model.object).map { "\($0.displayName) 종류" } ?? "",
+                                        isPresented: Binding(get: { kindTargetID != nil }, set: { if !$0 { kindTargetID = nil } }),
+                                        titleVisibility: .visible, presenting: kindTargetID.flatMap(model.object)) { o in
+                        KindChoices(object: o) { model.setKind($0, for: o.id) }
                     }
                     .safeAreaInset(edge: .bottom) {
                         HStack(spacing: 12) {
@@ -657,6 +677,10 @@ extension LayeredObject {
         var parts: [String] = h.texts.isEmpty ? [] : ["\(h.texts.prefix(3).joined(separator: "·")) 글자"]
         if let f = h.front { parts.append(String(format: "어두운 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100)) }
         if h.reasons.contains(.builtInSize) { parts.append("빌트인 크기, 글자 못 읽음") }
+        if h.reasons.contains(.colorFront), let f = h.front {
+            parts.append(String(format: "장과 색이 다른 앞면 %.0f×%.0fcm", f.width * 100, f.height * 100))
+        }
+        if h.reasons.contains(.purifierSize) { parts.append("바닥에 선 좁고 키 큰 크기") }
         if h.reasons.contains(.detector), let d = detected { parts.append("물체 인식 \(d.koreanName) \(d.count)회") }
         if let g = h.guess { parts.append("\(ObjectLayering.koreanName(g))?") }
         return "가전일 수 있음: " + parts.joined(separator: " · ")
@@ -669,12 +693,42 @@ extension LayeredObject {
         return d.count == d.total ? "인식: \(name) \(d.count)회" : "인식: \(name) \(d.count)회/\(d.total)회"
     }
 
+    /// 장 앞면으로 나눈 칸의 근거. 예: "상판 96cm", "파인 곳 56×68cm · 깊이 64cm (바닥에서 96cm)", "틈 왼쪽 2cm 미만"
+    var cabinetLines: [String] {
+        guard let c = cabinet else { return [] }
+        var lines: [String] = []
+        if let h = c.counterHeight { lines.append(String(format: "상판 높이 %.0f cm", h * 100)) }
+        for p in c.parts where p.kind == .recess {
+            let what = p.depth >= 0.35 ? "파인 곳(열린 칸)" : "들어간 곳"
+            lines.append(String(format: "%@ %.0f×%.0f cm · 깊이 %.0f cm (바닥에서 %.0f cm)", what,
+                                p.width * 100, p.height * 100, p.depth * 100, p.bottomAboveFloor * 100))
+        }
+        if category == "storage" {
+            for p in c.parts where p.kind == .otherFront {
+                lines.append(String(format: "색이 다른 앞면 %.0f×%.0f cm (바닥에서 %.0f cm)", p.width * 100, p.height * 100,
+                                    p.bottomAboveFloor * 100))
+            }
+        }
+        if !c.gaps.isEmpty {
+            lines.append("옆 틈 " + c.gaps.map { g in
+                g.width < g.resolution
+                    ? String(format: "%@ %.0f cm 미만", g.side.koreanName, g.resolution * 100)
+                    : String(format: "%@ %.0f cm(±%.0f)", g.side.koreanName, g.width * 100, g.resolution * 100)
+            }.joined(separator: ", "))
+        }
+        lines.append(c.depth.map { String(format: "장 깊이 %.0f cm (열린 칸 안쪽까지 봄)", $0 * 100) }
+                     ?? "장 깊이 모름 (상자는 60 cm로 둠)")
+        return lines
+    }
+
     /// 임시로 골랐지만 하우스트윈 파일에는 남는 기존 가전
     var isKeptAppliance: Bool { layer == .temporary && isAppliance }
 
     var summary: String {
         var lines = ["크기(가로×높이×깊이) \(sizeText)"]
+        if userCategory != nil { lines.append("직접 고른 종류: \(ObjectLayering.koreanName(kind))") }
         if let hintText { lines.append(hintText) }
+        lines += cabinetLines
         if let frontText { lines.append(frontText) }
         if let openingText { lines.append(openingText) }
         if let bayText { lines.append(bayText) }
@@ -699,7 +753,8 @@ private struct ObjectLayerSheet: View {
                             Text("없음").font(.footnote).foregroundStyle(.secondary)
                         }
                         ForEach(items) { o in
-                            ObjectLayerRow(object: o) { model.setLayer($0, for: o.id) }
+                            ObjectLayerRow(object: o, onChange: { model.setLayer($0, for: o.id) },
+                                           onKind: { model.setKind($0, for: o.id) })
                         }
                     } header: {
                         let appliances = items.filter(\.isAppliance).count
@@ -723,9 +778,27 @@ private struct ObjectLayerSheet: View {
     }
 }
 
+/// 종류 고르기 버튼들(3D 선택 창·물체 목록 공용). 고른 종류를 지우면 원래 분류로 돌아간다
+private struct KindChoices: View {
+    let object: LayeredObject
+    let onKind: (String?) -> Void
+
+    var body: some View {
+        ForEach(ObjectLayering.userChoices, id: \.self) { kind in
+            Button(kind == object.kind ? "\(ObjectLayering.koreanName(kind)) (지금)" : ObjectLayering.koreanName(kind)) {
+                onKind(kind)
+            }
+        }
+        if object.userCategory != nil {
+            Button(object.source == .roomPlan ? "원래대로(\(ObjectLayering.koreanName(object.category)))" : "원래대로(자동 분류)") { onKind(nil) }
+        }
+    }
+}
+
 private struct ObjectLayerRow: View {
     let object: LayeredObject
     let onChange: (ObjectLayer) -> Void
+    let onKind: (String?) -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -744,6 +817,9 @@ private struct ObjectLayerRow: View {
                 }
                 if let hint = object.hintText {
                     Text(hint).font(.caption.monospacedDigit()).foregroundStyle(.teal)
+                }
+                ForEach(object.cabinetLines, id: \.self) { line in
+                    Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
@@ -769,14 +845,22 @@ private struct ObjectLayerRow: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
-            Menu {
-                ForEach(ObjectLayer.allCases) { layer in
-                    Button(layer.title) { onChange(layer) }
+            VStack(alignment: .trailing, spacing: 6) {
+                Menu {
+                    ForEach(ObjectLayer.allCases) { layer in
+                        Button(layer.title) { onChange(layer) }
+                    }
+                } label: {
+                    Text(object.layer.title).font(.caption)
                 }
-            } label: {
-                Text(object.layer.title).font(.caption)
+                .accessibilityLabel("\(object.displayName) 층 바꾸기, 지금 \(object.layer.title)")
+                Menu {
+                    KindChoices(object: object, onKind: onKind)
+                } label: {
+                    Text("종류").font(.caption)
+                }
+                .accessibilityLabel("\(object.displayName) 종류 바꾸기")
             }
-            .accessibilityLabel("\(object.displayName) 층 바꾸기, 지금 \(object.layer.title)")
         }
     }
 }

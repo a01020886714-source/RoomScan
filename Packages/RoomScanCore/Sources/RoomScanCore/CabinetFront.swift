@@ -1,0 +1,742 @@
+import Foundation
+import simd
+
+/// 장 앞면에서 찾은 한 부분(칸 상자 로컬 x, 바닥에서 높이).
+nonisolated public struct CabinetPart: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        /// 장 앞면보다 들어간 곳(열린 선반·싱크대 위 빈칸·안으로 들어간 문)
+        case recess
+        /// 장 앞면과 같은 면인데 색이 다른 앞면(가전·다른 문)
+        case otherFront
+    }
+
+    public var kind: Kind
+    /// 칸 상자 로컬 x(m). 앞에서 볼 때 왼쪽 → 오른쪽
+    public var left: Float
+    public var right: Float
+    public var bottomAboveFloor: Float
+    public var topAboveFloor: Float
+    /// 장 앞면에서 들어간 깊이(m). 같은 면이면 0 근처
+    public var depth: Float
+
+    public init(kind: Kind, left: Float, right: Float, bottomAboveFloor: Float, topAboveFloor: Float, depth: Float) {
+        self.kind = kind
+        self.left = left
+        self.right = right
+        self.bottomAboveFloor = bottomAboveFloor
+        self.topAboveFloor = topAboveFloor
+        self.depth = depth
+    }
+
+    public var width: Float { right - left }
+    public var height: Float { topAboveFloor - bottomAboveFloor }
+}
+
+/// 가전 앞면 옆 틈(앞면 끝 → 옆 장 앞면 시작).
+nonisolated public struct CabinetGap: Codable, Sendable, Equatable {
+    public enum Side: String, Codable, Sendable {
+        case left, right
+
+        public var koreanName: String { self == .left ? "왼쪽" : "오른쪽" }
+    }
+
+    public var side: Side
+    /// 틈 가로(m). 0이면 붙어 있음
+    public var width: Float
+    /// 그 자리 점 간격(m). 이보다 좁은 틈은 0으로 보일 수 있다
+    public var resolution: Float
+
+    public init(side: Side, width: Float, resolution: Float) {
+        self.side = side
+        self.width = width
+        self.resolution = resolution
+    }
+}
+
+/// RoomPlan이 놓친 붙박이장을 LiDAR 앞면으로 나눈 칸 하나의 근거.
+nonisolated public struct CabinetInfo: Codable, Sendable, Equatable {
+    /// 장 묶음 번호(그 장이 들어 있던 LiDAR 덩어리 번호)
+    public var run: Int
+    /// 왼쪽부터 칸 번호(1…)
+    public var index: Int
+    /// 장 묶음 전체 가로(m)
+    public var runWidth: Float
+    /// 장 앞면 → 뒤(m). 파인 칸 안쪽 끝까지 보였을 때만. 없으면 상자 깊이는 기본값
+    public var depth: Float?
+    /// 이 칸의 파인 곳·다른 색 앞면
+    public var parts: [CabinetPart]
+    /// 파인 곳 바로 아래가 장 앞면이면(싱크대·조리대) 그 높이(m)
+    public var counterHeight: Float?
+    /// 가전 앞면일 때 양옆 틈
+    public var gaps: [CabinetGap]
+
+    public init(run: Int, index: Int, runWidth: Float, depth: Float?, parts: [CabinetPart],
+                counterHeight: Float?, gaps: [CabinetGap]) {
+        self.run = run
+        self.index = index
+        self.runWidth = runWidth
+        self.depth = depth
+        self.parts = parts
+        self.counterHeight = counterHeight
+        self.gaps = gaps
+    }
+}
+
+/// RoomPlan이 수납장 상자를 못 만든 붙박이장(싱크대장·열린 선반·정수기 칸이 한 틀로 붙은 것)을
+/// LiDAR 점의 앞면 깊이와 색으로 칸마다 나눈다.
+///
+/// 실측(사무실 탕비실 2009B9BC): RoomPlan은 냉장고·그 위 장만 잡고, 나머지 장·정수기·싱크대는
+/// 2.6×2.6m 덩어리 하나로 묶였다. 점으로는 장 앞면(±3cm), 싱크대 위 빈칸(약 65cm), 윗장(약 25cm 들어감),
+/// 열린 선반(약 65cm), 흰 정수기(청록 장과 색이 다른 앞면)가 사진과 같은 자리에 보였다.
+/// - 앞면: 덩어리 점을 수평 방향마다 투영해 가장 날카로운 면(1cm 구간 최빈)을 찾고, 앞쪽이 빈 쪽을 앞으로 본다.
+/// - 2cm 칸마다 가장 앞 점의 깊이·색으로 파인 곳(8cm 넘게 들어감)과 다른 색 앞면을 찾는다.
+/// - 위아래로 거의 다 앞면인 좁은 세로 띠(칸막이)로 칸을 나눈다.
+/// - 가전 크기의 다른 색 앞면은 '가전 후보' 물체로 따로 만들고, 양옆 틈을 0.5cm 구간으로 잰다.
+nonisolated public enum CabinetFront {
+    public struct Options: Sendable {
+        public var cell: Float = 0.02
+        public var minPoints = 1500
+        /// 덩어리가 이만큼 높고 넓어야 장 묶음으로 본다
+        public var minHeight: Float = 1.0
+        public var minWidth: Float = 0.6
+        /// 덩어리 아래가 바닥에서 이만큼 안이어야 한다
+        public var floorContact: Float = 0.15
+        /// 앞면 평면 점이 덩어리 점의 이 비율 이상
+        public var minFaceShare: Float = 0.10
+        /// 앞면 앞쪽(빈 쪽) 점 수가 뒤쪽의 이 비율 이하
+        public var emptySideRatio: Float = 0.25
+        /// 장은 바닥까지 막혀 있다: 바닥 5–30cm 줄에 앞면이 있는 세로줄이 장 가로의 이 비율 이상(책상은 다리 공간이 빔)
+        public var minBaseFace: Float = 0.5
+        /// 점이 있는 칸 중 앞면 칸 비율(실측: 탕비실 장 약 0.5, 책상 줄은 낮음)
+        public var minFaceFill: Float = 0.35
+        /// 세로줄 높이의 이 비율 이상이 앞면인 줄이 장 가로의 이 비율 이상
+        public var minColumnFace: Float = 0.25
+        public var minFaceColumns: Float = 0.8
+        /// 이보다 덜 들어가면 앞면, 이만큼 넘게 들어가면 파인 곳
+        public var faceTolerance: Float = 0.06
+        public var recessMin: Float = 0.08
+        /// 이웃 칸 깊이 차가 이 안이면 같은 파인 곳
+        public var recessJoin: Float = 0.08
+        /// 파인 곳·다른 색 앞면 최소 크기(가로, 높이)와 채움 비율
+        public var minRecess = SIMD2<Float>(0.12, 0.12)
+        public var minFront = SIMD2<Float>(0.20, 0.25)
+        public var minFill: Float = 0.5
+        public var minFrontFill: Float = 0.35
+        /// 장 앞면 대표색과 RGB 거리가 이보다 멀면 다른 색
+        public var colorDistance: Float = 70
+        /// 칸막이: 위아래 이 비율 이상 앞면, 가로 이 이하, 양옆에 앞면 비율이 이 이하인 세로줄
+        public var panelFace: Float = 0.85
+        public var panelMaxWidth: Float = 0.12
+        public var panelNeighbor: Float = 0.7
+        public var panelReach: Float = 0.12
+        public var minSection: Float = 0.15
+        /// 이만큼 넘게 들어간 파인 곳은 뒤 벽까지 보인 것으로 본다(장 깊이)
+        public var throughDepth: Float = 0.35
+        /// 장 깊이를 모를 때 상자 깊이
+        public var defaultDepth: Float = 0.6
+        /// 덩어리 점이 이 비율 이상 장 안이면 덩어리를 장 칸으로 바꾼다(아니면 남김)
+        public var replaceShare: Float = 0.7
+        /// 가전 후보로 볼 앞면 크기
+        public var applianceWidth: ClosedRange<Float> = 0.25...1.0
+        public var applianceHeight: ClosedRange<Float> = 0.30...1.90
+        /// 서 있는 정수기: 바닥에 붙고 좁고 키 큼(실측 정수기 약 35×130cm)
+        public var purifierWidth: ClosedRange<Float> = 0.25...0.45
+        public var purifierHeight: ClosedRange<Float> = 0.90...1.60
+        /// 틈 재기 구간과 찾는 범위
+        public var gapBin: Float = 0.005
+        public var gapReach: Float = 0.08
+        /// 틈: 앞면보다 이만큼 들어갔거나 둘레보다 이 비율만큼 어두우면
+        public var gapDepth: Float = 0.04
+        public var gapDark: Float = 0.55
+        /// 저장할 때 점 간격: 가전 둘레(`DetailRegion`)는 1cm, 나머지 2cm. 이보다 좁은 틈은 점 사이에 숨는다
+        public var voxel: Float = 0.02
+        public var detailVoxel: Float = DetailRegion.detailVoxel
+        public init() {}
+    }
+
+    /// 크고 바닥에 붙은 LiDAR 덩어리 중 장 앞면이 보이는 것을 칸 물체로 바꾼다. 다른 물체는 그대로 둔다.
+    /// `structure`: 점을 1cm로 남긴 가전 둘레를 알아 틈의 점 간격을 적는 데 쓴다.
+    /// `keeping`: 나누지 않을 덩어리 id(사용자가 층·종류를 직접 고른 덩어리. 나누면 그 선택이 사라진다)
+    public static func split(_ objects: [LayeredObject], points: [ScanPoint], structure: [StructurePrimitive] = [],
+                             floorHeight: Float?, keeping: Set<String> = [], options o: Options = Options()) -> [LayeredObject] {
+        guard let floor = floorHeight, !points.isEmpty else { return objects }
+        let detail = DetailRegion.appliances(in: structure)
+        var used = [Bool](repeating: false, count: points.count)
+        var replaced: [String: [LayeredObject]] = [:]
+        var kept: [String: LayeredObject] = [:]
+        let candidates = objects.filter { obj in
+            guard obj.source == .lidar, !keeping.contains(obj.id), let b = obj.bottomAboveFloor, let t = obj.topAboveFloor else { return false }
+            return b <= o.floorContact && t - b >= o.minHeight
+                && Swift.max(obj.dimensions.x, obj.dimensions.z) >= o.minWidth && (obj.pointCount ?? 0) >= o.minPoints
+        }.sorted { ($0.pointCount ?? 0) > ($1.pointCount ?? 0) }
+
+        for blob in candidates {
+            let lo = blob.center - blob.dimensions / 2 - 0.02
+            let hi = blob.center + blob.dimensions / 2 + 0.02
+            var idx: [Int] = []
+            // 틈은 덩어리 밖(RoomPlan 냉장고 상자 안 점 등)까지 보고 잰다
+            var context: [ScanPoint] = []
+            for (i, p) in points.enumerated() where p.label != .structure {
+                let q = p.position
+                guard q.x >= lo.x - 0.2, q.z >= lo.z - 0.2, q.x <= hi.x + 0.2, q.z <= hi.z + 0.2,
+                      q.y >= lo.y, q.y <= hi.y else { continue }
+                context.append(p)
+                if !used[i], p.label == .unclassified, q.x >= lo.x, q.z >= lo.z, q.x <= hi.x, q.z <= hi.z,
+                   q.y - floor >= 0.02 {
+                    idx.append(i)
+                }
+            }
+            guard idx.count >= o.minPoints,
+                  var run = analyze(idx.map { points[$0] }, context: context, floor: floor, options: o) else { continue }
+            run.runDepth = throughDepth(run, options: o)
+            run.detail = detail
+            let runID = Int(blob.id.dropFirst("lidar:".count)) ?? 0
+            let made = Self.objects(for: run, runID: runID, floor: floor, options: o)
+            guard !made.isEmpty else { continue }
+            var inside = 0
+            for i in idx where run.contains(points[i].position) {
+                used[i] = true
+                inside += 1
+            }
+            if Float(inside) >= o.replaceShare * Float(idx.count) {
+                replaced[blob.id] = made
+            } else {
+                var b = blob
+                b.reason += String(format: " · 장 칸 %d개는 따로 나눔", made.filter { $0.category == "storage" }.count)
+                kept[blob.id] = b
+                replaced[blob.id] = [b] + made
+            }
+        }
+        guard !replaced.isEmpty else { return objects }
+        return objects.flatMap { replaced[$0.id] ?? [$0] }
+    }
+
+    /// 장 앞면 가전 후보에 물체 탐지가 가전 이름을 붙였으면 근거를 더한다(정수기는 탐지 이름이 없어 전자레인지·오븐으로 보곤 한다)
+    public static func strengthen(_ objects: [LayeredObject]) -> [LayeredObject] {
+        objects.map { o in
+            guard o.source == .cabinet, var h = o.applianceHint, let d = o.detected, d.kind == .appliance,
+                  !h.reasons.contains(.detector) else { return o }
+            var u = o
+            h.reasons.append(.detector)
+            h.strength = .medium
+            if h.guess == nil, d.isConfirmed { h.guess = ObjectDetection.labels[d.label]?.roomPlan ?? d.label }
+            u.applianceHint = h
+            return u
+        }
+    }
+
+    // MARK: - 앞면 찾기
+
+    struct Run {
+        var n: SIMD3<Float>
+        var t: SIMD3<Float>
+        var face: Float
+        var u0: Float
+        var cols: Int
+        var rows: Int
+        var cell: Float
+        var top: Float
+        var span: ClosedRange<Int>
+        /// 칸마다 가장 앞 점 깊이(앞면에서 들어간 m, nil = 점 없음)·색
+        var depth: [Float?]
+        var color: [SIMD3<Float>]
+        var dominant: SIMD3<Float>
+        var points: [ScanPoint]
+        /// 틈 재기용 둘레 점(RoomPlan 물체 점 포함)
+        var context: [ScanPoint]
+        var floor: Float
+        var runDepth: Float?
+        /// 점을 1cm로 남긴 곳
+        var detail: [DetailRegion] = []
+
+        func k(_ c: Int, _ r: Int) -> Int { r * cols + c }
+        func u(_ c: Int) -> Float { u0 + Float(c) * cell }
+        var spanLeft: Float { u(span.lowerBound) }
+        var spanRight: Float { u(span.upperBound + 1) }
+
+        func contains(_ p: SIMD3<Float>) -> Bool {
+            let uu = simd_dot(p, t), w = simd_dot(p, n) - face, h = p.y - floor
+            return uu >= spanLeft - 0.02 && uu <= spanRight + 0.02 && h <= top + 0.05
+                && w <= 0.08 && w >= -((runDepth ?? 0.6) + 0.05)
+        }
+    }
+
+    static func analyze(_ pts: [ScanPoint], context: [ScanPoint] = [], floor: Float, options o: Options) -> Run? {
+        // 1. 수평 방향마다 1cm 구간 최빈 — 가장 날카로운 면
+        let sample: [SIMD2<Float>] = {
+            let all = pts.filter { let h = $0.position.y - floor; return h > 0.1 && h < 2.3 }.map { SIMD2($0.position.x, $0.position.z) }
+            let step = Swift.max(1, all.count / 20000)
+            return stride(from: 0, to: all.count, by: step).map { all[$0] }
+        }()
+        guard sample.count >= 500 else { return nil }
+        func peak(_ deg: Float) -> (score: Int, at: Float) {
+            let a = deg * .pi / 180
+            let d = SIMD2(cos(a), sin(a))
+            var lo = Float.infinity, hi = -Float.infinity
+            let f = sample.map { v -> Float in let x = simd_dot(v, d); lo = Swift.min(lo, x); hi = Swift.max(hi, x); return x }
+            let n = Int((hi - lo) / 0.01) + 3
+            var hist = [Int](repeating: 0, count: n)
+            for x in f { hist[Int((x - lo) / 0.01) + 1] += 1 }
+            var best = (0, 0)
+            for i in 1..<(n - 1) {
+                let s = hist[i - 1] + hist[i] + hist[i + 1]
+                if s > best.0 { best = (s, i) }
+            }
+            return (best.0, lo + (Float(best.1) - 0.5) * 0.01)
+        }
+        var bestDeg: Float = 0
+        var best = peak(0)
+        for deg in stride(from: Float(1), to: 180, by: 1) {
+            let p = peak(deg)
+            if p.score > best.score { best = p; bestDeg = deg }
+        }
+        for deg in stride(from: bestDeg - 1.5, through: bestDeg + 1.5, by: 0.25) {
+            let p = peak(deg)
+            if p.score > best.score { best = p; bestDeg = deg }
+        }
+        guard Float(best.score) >= o.minFaceShare * Float(sample.count) else { return nil }
+        let a = bestDeg * .pi / 180
+        var n = SIMD3<Float>(cos(a), 0, sin(a))
+        // 면 위치: 최빈 구간 ±1.5cm 점 평균
+        var face: Float = {
+            let near = sample.map { simd_dot($0, SIMD2(n.x, n.z)) }.filter { abs($0 - best.at) <= 0.015 }
+            return near.isEmpty ? best.at : near.reduce(0, +) / Float(near.count)
+        }()
+        // 2. 앞(빈 쪽) 고르기
+        var ahead = 0, behind = 0
+        for v in sample {
+            let w = simd_dot(v, SIMD2(n.x, n.z)) - face
+            if w > 0.04, w < 0.6 { ahead += 1 } else if w < -0.04, w > -0.6 { behind += 1 }
+        }
+        if ahead > behind { n = -n; face = -face; swap(&ahead, &behind) }
+        guard Float(ahead) <= o.emptySideRatio * Float(Swift.max(behind, 1)) else { return nil }
+        let t = SIMD3<Float>(n.z, 0, -n.x)
+
+        // 3. 2cm 칸: 가장 앞 점 깊이·색
+        let near = pts.filter { let w = simd_dot($0.position, n) - face; return w <= 0.08 && w >= -1.0 }
+        guard !near.isEmpty else { return nil }
+        let us = near.map { simd_dot($0.position, t) }
+        let u0 = us.min()!, u1 = us.max()!
+        let cell = o.cell
+        let cols = Int((u1 - u0) / cell) + 1
+        let maxH = near.map { $0.position.y - floor }.max()!
+        let rows = Int(maxH / cell) + 1
+        guard cols >= 3, rows >= 3 else { return nil }
+        var front = [Float](repeating: -.infinity, count: cols * rows)
+        var cellOf = [Int](repeating: -1, count: near.count)
+        for (i, p) in near.enumerated() {
+            let c = Swift.min(cols - 1, Int((us[i] - u0) / cell)), r = Int((p.position.y - floor) / cell)
+            guard r >= 0, r < rows else { continue }
+            let k = r * cols + c
+            cellOf[i] = k
+            front[k] = Swift.max(front[k], simd_dot(p.position, n) - face)
+        }
+        var sum = [SIMD3<Float>](repeating: .zero, count: cols * rows)
+        var cnt = [Float](repeating: 0, count: cols * rows)
+        for (i, p) in near.enumerated() {
+            let k = cellOf[i]
+            guard k >= 0, simd_dot(p.position, n) - face >= front[k] - 0.03 else { continue }
+            sum[k] += SIMD3<Float>(p.color)
+            cnt[k] += 1
+        }
+        let depth: [Float?] = front.map { $0 == -.infinity ? nil : -$0 }
+        let color = zip(sum, cnt).map { $1 > 0 ? $0 / $1 : SIMD3<Float>(repeating: -1) }
+
+        // 4. 장 범위: 채워진 세로줄(바닥 10cm–2m의 40% 이상), 10cm 이하 빈틈은 이어 봄
+        let r0 = Int(0.1 / cell), r1 = Swift.min(rows - 1, Int(2.0 / cell))
+        guard r1 > r0 else { return nil }
+        let filled = (0..<cols).map { c in
+            Float((r0...r1).filter { depth[$0 * cols + c] != nil }.count) / Float(r1 - r0 + 1) >= 0.4
+        }
+        var spans: [ClosedRange<Int>] = []
+        var start: Int?, lastOn = -100
+        for c in 0..<cols where filled[c] {
+            if let s = start, c - lastOn > Int(0.1 / cell) + 1 { spans.append(s...lastOn); start = c }
+            if start == nil { start = c }
+            lastOn = c
+        }
+        if let s = start { spans.append(s...lastOn) }
+        guard let span = spans.max(by: { $0.count < $1.count }), Float(span.count) * cell >= o.minWidth else { return nil }
+
+        // 5. 장 위 끝: 앞면 칸이 장 가로의 30% 이상인 가장 높은 줄
+        var topRow = -1
+        for r in stride(from: rows - 1, through: 0, by: -1) {
+            let faces = span.filter { c in depth[r * cols + c].map { abs($0) < o.faceTolerance } ?? false }.count
+            if Float(faces) >= 0.3 * Float(span.count) { topRow = r; break }
+        }
+        guard topRow >= 0, Float(topRow + 1) * cell >= o.minHeight else { return nil }
+
+        // 6. 장다운지: 바닥까지 막힌 앞면, 앞면 칸 비율
+        func isFaceCell(_ c: Int, _ r: Int) -> Bool {
+            depth[r * cols + c].map { $0 < o.faceTolerance && $0 > -o.recessMin } ?? false
+        }
+        let baseRows = Int(0.05 / cell)...Swift.max(Int(0.05 / cell), Int(0.3 / cell))
+        let baseFace = span.filter { c in baseRows.contains { r in r <= topRow && isFaceCell(c, r) } }.count
+        guard Float(baseFace) >= o.minBaseFace * Float(span.count) else { return nil }
+        var faceCells = 0, filledCells = 0
+        for r in 0...topRow {
+            for c in span where depth[r * cols + c] != nil {
+                filledCells += 1
+                if isFaceCell(c, r) { faceCells += 1 }
+            }
+        }
+        guard Float(faceCells) >= o.minFaceFill * Float(Swift.max(filledCells, 1)) else { return nil }
+        // 앞면이 장 가로 거의 전체에 걸쳐야 한다(둥근 물건은 가운데 띠만 앞면)
+        let faceCols = span.filter { c in
+            Float((0...topRow).filter { isFaceCell(c, $0) }.count) >= o.minColumnFace * Float(topRow + 1)
+        }.count
+        guard Float(faceCols) >= o.minFaceColumns * Float(span.count) else { return nil }
+
+        // 장 앞면 대표색(칸 중앙값)
+        var faceColors: [SIMD3<Float>] = []
+        for r in 0...topRow {
+            for c in span where depth[r * cols + c].map({ abs($0) < o.faceTolerance }) ?? false {
+                let col = color[r * cols + c]
+                if col.x >= 0 { faceColors.append(col) }
+            }
+        }
+        guard !faceColors.isEmpty else { return nil }
+        let dominant = SIMD3(ApplianceFront.median(faceColors.map(\.x)), ApplianceFront.median(faceColors.map(\.y)),
+                             ApplianceFront.median(faceColors.map(\.z)))
+        return Run(n: n, t: t, face: face, u0: u0, cols: cols, rows: topRow + 1, cell: cell,
+                   top: Float(topRow + 1) * cell, span: span, depth: Array(depth.prefix((topRow + 1) * cols)),
+                   color: Array(color.prefix((topRow + 1) * cols)), dominant: dominant, points: near,
+                   context: context.isEmpty ? near : context.filter { let w = simd_dot($0.position, n) - face; return w <= 0.08 && w >= -1.0 },
+                   floor: floor,
+                   runDepth: nil)
+    }
+
+    // MARK: - 파인 곳·다른 색 앞면
+
+    struct Box {
+        var c0: Int, c1: Int, r0: Int, r1: Int
+        var cells: Int
+        var values: [Float]
+        var area: Int { (c1 - c0 + 1) * (r1 - r0 + 1) }
+    }
+
+    /// 조건을 만족하는 칸끼리 이웃(4방향, 대각 포함은 `diagonal`)으로 묶는다
+    static func components(_ run: Run, cols: ClosedRange<Int>? = nil, diagonal: Bool, include: (Int, Int) -> Bool,
+                           join: (Int, Int) -> Bool) -> [Box] {
+        let span = cols ?? run.span
+        var seen = [Bool](repeating: false, count: run.cols * run.rows)
+        var boxes: [Box] = []
+        let steps: [(Int, Int)] = diagonal
+            ? [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+            : [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        for r in 0..<run.rows {
+            for c in span where !seen[run.k(c, r)] && include(c, r) {
+                var box = Box(c0: c, c1: c, r0: r, r1: r, cells: 0, values: [])
+                var stack = [(c, r)]
+                seen[run.k(c, r)] = true
+                while let (x, y) = stack.popLast() {
+                    box.cells += 1
+                    box.c0 = Swift.min(box.c0, x); box.c1 = Swift.max(box.c1, x)
+                    box.r0 = Swift.min(box.r0, y); box.r1 = Swift.max(box.r1, y)
+                    if let d = run.depth[run.k(x, y)] { box.values.append(d) }
+                    for (dx, dy) in steps {
+                        let nx = x + dx, ny = y + dy
+                        guard span.contains(nx), ny >= 0, ny < run.rows, !seen[run.k(nx, ny)],
+                              include(nx, ny), join(run.k(x, y), run.k(nx, ny)) else { continue }
+                        seen[run.k(nx, ny)] = true
+                        stack.append((nx, ny))
+                    }
+                }
+                boxes.append(box)
+            }
+        }
+        return boxes
+    }
+
+    static func isFace(_ run: Run, _ k: Int, _ o: Options) -> Bool {
+        run.depth[k].map { $0 < o.faceTolerance && $0 > -o.recessMin } ?? false
+    }
+
+    static func isOther(_ run: Run, _ k: Int, _ o: Options) -> Bool {
+        isFace(run, k, o) && run.color[k].x >= 0 && simd_distance(run.color[k], run.dominant) > o.colorDistance
+    }
+
+    /// `cols`: 칸 하나(칸막이 사이)만 본다. 칸을 넘어 이어지면 상판 모서리 같은 띠가 옆 칸 가전과 한 조각이 된다
+    static func parts(_ run: Run, cols: ClosedRange<Int>? = nil, options o: Options) -> (recesses: [Box], fronts: [Box]) {
+        let cell = run.cell
+        let recesses = components(run, cols: cols, diagonal: false, include: { c, r in
+            run.depth[run.k(c, r)].map { $0 >= o.recessMin } ?? false
+        }, join: { a, b in abs((run.depth[a] ?? 0) - (run.depth[b] ?? 0)) <= o.recessJoin })
+            .filter { b in
+                Float(b.c1 - b.c0 + 1) * cell >= o.minRecess.x && Float(b.r1 - b.r0 + 1) * cell >= o.minRecess.y
+                    && Float(b.cells) >= o.minFill * Float(b.area)
+            }
+        // 반사·상판 모서리 같은 작은 조각(10칸 = 40cm² 미만)은 버린다
+        var fronts = components(run, cols: cols, diagonal: true, include: { c, r in isOther(run, run.k(c, r), o) },
+                                join: { _, _ in true }).filter { $0.cells >= 10 }
+        // 한 가전 안의 다른 색(흰 몸체 + 검은 조작부)이 위아래로 떨어져 있으면 합친다:
+        // 가로가 작은 쪽의 절반 넘게 겹치고 위아래 사이가 3칸(6cm) 이하
+        var merged = true
+        while merged {
+            merged = false
+            outer: for i in fronts.indices {
+                for j in fronts.indices where j > i {
+                    let a = fronts[i], b = fronts[j]
+                    let overlap = Swift.min(a.c1, b.c1) - Swift.max(a.c0, b.c0) + 1
+                    let narrower = Swift.min(a.c1 - a.c0, b.c1 - b.c0) + 1
+                    if 2 * overlap > narrower, a.r0 - 3 <= b.r1, b.r0 - 3 <= a.r1 {
+                        fronts[i] = Box(c0: Swift.min(a.c0, b.c0), c1: Swift.max(a.c1, b.c1), r0: Swift.min(a.r0, b.r0),
+                                        r1: Swift.max(a.r1, b.r1), cells: a.cells + b.cells, values: a.values + b.values)
+                        fronts.remove(at: j)
+                        merged = true
+                        break outer
+                    }
+                }
+            }
+        }
+        fronts = fronts.filter { b in
+            Float(b.c1 - b.c0 + 1) * cell >= o.minFront.x && Float(b.r1 - b.r0 + 1) * cell >= o.minFront.y
+                && Float(b.cells) >= o.minFrontFill * Float(b.area)
+        }
+        return (recesses, fronts)
+    }
+
+    /// 칸막이(위아래로 거의 다 앞면인 좁은 세로줄, 양옆은 파인 곳이 많음)로 장 가로를 나눈다
+    static func sections(_ run: Run, options o: Options) -> [ClosedRange<Int>] {
+        let cell = run.cell
+        let r0 = Int(0.1 / cell), r1 = Swift.max(r0, run.rows - 1 - Int(0.1 / cell))
+        let share: [Float] = (0..<run.cols).map { c in
+            Float((r0...r1).filter { isFace(run, run.k(c, $0), o) }.count) / Float(r1 - r0 + 1)
+        }
+        let reach = Int(o.panelReach / cell)
+        var cuts: [Int] = []
+        var c = run.span.lowerBound
+        while c <= run.span.upperBound {
+            guard share[c] >= o.panelFace else { c += 1; continue }
+            var e = c
+            while e + 1 <= run.span.upperBound, share[e + 1] >= o.panelFace { e += 1 }
+            let width = Float(e - c + 1) * cell
+            let leftOpen = (Swift.max(run.span.lowerBound, c - reach)..<c).contains { share[$0] <= o.panelNeighbor }
+            let rightOpen = e < run.span.upperBound
+                && ((e + 1)...Swift.min(run.span.upperBound, e + reach)).contains { share[$0] <= o.panelNeighbor }
+            if width <= o.panelMaxWidth, leftOpen, rightOpen { cuts.append((c + e) / 2) }
+            c = e + 1
+        }
+        var bounds = [run.span.lowerBound] + cuts + [run.span.upperBound + 1]
+        // 너무 좁은 칸은 옆 칸에 붙인다
+        var i = 1
+        while bounds.count > 2, i < bounds.count {
+            if Float(bounds[i] - bounds[i - 1]) * cell < o.minSection {
+                bounds.remove(at: i == bounds.count - 1 ? i - 1 : i)
+                i = 1
+            } else {
+                i += 1
+            }
+        }
+        return zip(bounds, bounds.dropFirst()).map { $0...($1 - 1) }
+    }
+
+    // MARK: - 물체 만들기
+
+    /// 뒤 벽까지 보인 파인 곳(열린 칸)의 깊이 = 장 깊이. 없으면 nil
+    static func throughDepth(_ run: Run, options o: Options) -> Float? {
+        sections(run, options: o).flatMap { parts(run, cols: $0, options: o).recesses }.map { ApplianceFront.median($0.values) }.filter { $0 >= o.throughDepth }.max()
+    }
+
+    static func objects(for run: Run, runID: Int, floor: Float, options o: Options) -> [LayeredObject] {
+        let cell = run.cell
+        let depth = run.runDepth ?? o.defaultDepth
+        let sections = Self.sections(run, options: o)
+        let runWidth = run.spanRight - run.spanLeft
+
+        func box(u: ClosedRange<Float>, h: ClosedRange<Float>, d: Float) -> simd_float4x4 {
+            let uc = (u.lowerBound + u.upperBound) / 2
+            let xz = run.t * uc + run.n * (run.face - d / 2)
+            return simd_float4x4(columns: (SIMD4(run.t, 0), SIMD4(0, 1, 0, 0), SIMD4(run.n, 0),
+                                           SIMD4(xz.x, floor + (h.lowerBound + h.upperBound) / 2, xz.z, 1)))
+        }
+        func part(_ b: Box, _ kind: CabinetPart.Kind, origin: Float) -> CabinetPart {
+            CabinetPart(kind: kind, left: run.u(b.c0) - origin, right: run.u(b.c1 + 1) - origin,
+                        bottomAboveFloor: Float(b.r0) * cell, topAboveFloor: Float(b.r1 + 1) * cell,
+                        depth: b.values.isEmpty ? 0 : ApplianceFront.median(b.values))
+        }
+
+        var out: [LayeredObject] = []
+        for (si, sec) in sections.enumerated() {
+            let index = si + 1
+            let su = run.u(sec.lowerBound)...run.u(sec.upperBound + 1)
+            let mid = (su.lowerBound + su.upperBound) / 2
+            let (recesses, secFronts) = parts(run, cols: sec, options: o)
+            let secRecess = recesses.map { part($0, .recess, origin: mid) }
+            var storageH: ClosedRange<Float> = 0...run.top
+            var appliances: [LayeredObject] = []
+            for (fi, fb) in secFronts.enumerated() {
+                var p = part(fb, .otherFront, origin: mid)
+                guard o.applianceWidth.contains(p.width), o.applianceHeight.contains(p.height) else { continue }
+                // 틈과 앞면 끝은 0.5cm 구간으로 다시 잰다
+                let (edges, gaps) = measureGaps(run, box: fb, options: o)
+                p.left = edges.lowerBound - mid
+                p.right = edges.upperBound - mid
+                // 크기로 종류를 짐작할 수 있을 때만 가전 후보로 만든다(실측: 교실 스티로폼·창가 상자가 다른 색 앞면으로 잡힘)
+                guard let guess = guessKind(p, options: o) else { continue }
+                var reasons: [ApplianceHint.Reason] = [.colorFront]
+                if guess == "waterPurifier" { reasons.append(.purifierSize) }
+                let f = FrontMeasure(width: p.width, height: p.height, bottomAboveFloor: p.bottomAboveFloor,
+                                     topAboveFloor: p.topAboveFloor, center: .zero, plane: depth / 2,
+                                     method: .contrast, pointCount: fb.cells)
+                let hint = ApplianceHint(reasons: reasons, strength: .low, texts: [], guess: guess, front: f)
+                let objDepth = guess == "waterPurifier" ? Swift.min(depth, 0.5) : depth
+                let pu = (mid + p.left)...(mid + p.right)
+                let info = CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
+                                       parts: [p], counterHeight: nil, gaps: gaps)
+                var obj = LayeredObject(
+                    id: "cabinet:\(runID)-\(index)a\(fi + 1)", source: .cabinet, category: "unclassified",
+                    layer: .fixed, reason: "장 앞면에서 둘레 장과 색이 다른 앞면(가전일 수 있음)",
+                    transform: box(u: pu, h: p.bottomAboveFloor...p.topAboveFloor, d: objDepth),
+                    dimensions: SIMD3(p.width, p.height, objDepth),
+                    bottomAboveFloor: p.bottomAboveFloor, topAboveFloor: p.topAboveFloor, pointCount: fb.cells,
+                    applianceHint: hint)
+                obj.front = FrontMeasure(width: p.width, height: p.height, bottomAboveFloor: p.bottomAboveFloor,
+                                         topAboveFloor: p.topAboveFloor, center: .zero, plane: objDepth / 2,
+                                         method: .contrast, pointCount: fb.cells)
+                obj.cabinet = info
+                appliances.append(obj)
+                // 칸 가로 대부분을 차지하는 가전이 바닥이나 위 끝에 붙어 있으면 장 상자는 그 나머지
+                // (칸 너비에는 칸막이·옆판이 들어 있어, 남는 가로가 25cm 미만이어도 가전이 칸을 차지한 것으로 본다)
+                let secWidth = su.upperBound - su.lowerBound
+                if p.width >= 0.7 * secWidth || secWidth - p.width < 0.25 {
+                    if p.bottomAboveFloor <= 0.1 {
+                        storageH = Swift.max(storageH.lowerBound, p.topAboveFloor)...storageH.upperBound
+                    } else if p.topAboveFloor >= run.top - 0.1 {
+                        storageH = storageH.lowerBound...Swift.min(storageH.upperBound, p.bottomAboveFloor)
+                    }
+                }
+            }
+            // 파인 곳·칸막이·가전 후보가 하나도 없는 평평한 덩어리는 장인지 확실하지 않아 '확인 필요'로 둔다
+            let structured = sections.count > 1 || !recesses.isEmpty || !appliances.isEmpty
+            if storageH.upperBound - storageH.lowerBound >= 0.15 {
+                let counter = secRecess.first { r in
+                    r.bottomAboveFloor >= 0.7 && r.bottomAboveFloor <= 1.05 && r.depth >= o.throughDepth
+                }?.bottomAboveFloor
+                var desc: [String] = []
+                if let counter { desc.append(String(format: "상판 %.0fcm", counter * 100)) }
+                desc += secRecess.map { String(format: "파인 곳 %.0f×%.0fcm 깊이 %.0fcm", $0.width * 100, $0.height * 100, $0.depth * 100) }
+                var obj = LayeredObject(
+                    id: "cabinet:\(runID)-\(index)", source: .cabinet, category: "storage", layer: structured ? .fixed : .review,
+                    reason: (structured ? "RoomPlan이 못 잡은 붙박이장을 LiDAR 앞면으로 나눈 칸"
+                             : "앞면이 평평하고 바닥까지 막힌 덩어리(장일 수 있음, 확인 필요)")
+                        + (desc.isEmpty ? "" : " (" + desc.joined(separator: ", ") + ")"),
+                    transform: box(u: su, h: storageH, d: depth),
+                    dimensions: SIMD3(su.upperBound - su.lowerBound, storageH.upperBound - storageH.lowerBound, depth),
+                    bottomAboveFloor: storageH.lowerBound, topAboveFloor: storageH.upperBound,
+                    pointCount: nil)
+                obj.cabinet = CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
+                                          parts: secRecess + secFronts.map { part($0, .otherFront, origin: mid) },
+                                          counterHeight: counter, gaps: [])
+                out.append(obj)
+            }
+            out += appliances
+        }
+        return out
+    }
+
+    static func guessKind(_ p: CabinetPart, options o: Options) -> String? {
+        let w = p.width, h = p.height, b = p.bottomAboveFloor
+        if b <= 0.1, o.purifierWidth.contains(w), o.purifierHeight.contains(h) { return "waterPurifier" }
+        if h >= 1.4, w >= 0.5 { return "refrigerator" }
+        if (0.54...0.66).contains(w) {
+            if (0.70...0.90).contains(h), b <= 0.2 { return "dishwasher" }
+            if (0.40...0.62).contains(h), b >= 0.5 { return "oven" }
+        }
+        return nil
+    }
+
+    // MARK: - 틈
+
+    /// 가전 앞면 양 끝을 0.5cm 구간으로 다시 찾고, 옆 장 앞면까지 틈을 잰다.
+    /// 구간마다 높이 2cm 줄별로 '가전 색 / 장 색 / 틈(들어감·어두움)'을 매기고 다수결로 정한다.
+    static func measureGaps(_ run: Run, box b: Box, options o: Options) -> (ClosedRange<Float>, [CabinetGap]) {
+        let cell = run.cell
+        let left = run.u(b.c0), right = run.u(b.c1 + 1)
+        let h0 = Float(b.r0) * cell, h1 = Float(b.r1 + 1) * cell
+        let band = (h0 + 0.1 * (h1 - h0))...(h1 - 0.1 * (h1 - h0))
+        // 가전 앞면 색(다른 색 칸 중앙값)
+        var own: [SIMD3<Float>] = []
+        for r in b.r0...b.r1 {
+            for c in b.c0...b.c1 where isOther(run, run.k(c, r), o) { own.append(run.color[run.k(c, r)]) }
+        }
+        let partColor = own.isEmpty ? run.dominant
+            : SIMD3(ApplianceFront.median(own.map(\.x)), ApplianceFront.median(own.map(\.y)), ApplianceFront.median(own.map(\.z)))
+        func bright(_ c: SIMD3<Float>) -> Float { (c.x + c.y + c.z) / 3 }
+        let darkLimit = o.gapDark * Swift.min(bright(partColor), bright(run.dominant))
+
+        enum Kind { case part, face, gap, unknown }
+        let bin = o.gapBin
+        let lo = left - o.gapReach - 0.04, hi = right + o.gapReach + 0.04
+        let bins = Int((hi - lo) / bin) + 1
+        let rowCount = Int((band.upperBound - band.lowerBound) / cell) + 1
+        var front = [Float](repeating: -.infinity, count: bins * rowCount)
+        var sum = [SIMD3<Float>](repeating: .zero, count: bins * rowCount)
+        var cnt = [Float](repeating: 0, count: bins * rowCount)
+        var mine: [(Int, Float, SIMD3<Float>)] = []
+        for p in run.context {
+            let u = simd_dot(p.position, run.t), h = p.position.y - run.floor
+            guard u >= lo, u < hi, band.contains(h) else { continue }
+            let k = Swift.min(rowCount - 1, Int((h - band.lowerBound) / cell)) * bins + Int((u - lo) / bin)
+            let w = simd_dot(p.position, run.n) - run.face
+            front[k] = Swift.max(front[k], w)
+            mine.append((k, w, SIMD3<Float>(p.color)))
+        }
+        for (k, w, c) in mine where w >= front[k] - 0.02 {
+            sum[k] += c
+            cnt[k] += 1
+        }
+        let kinds: [Kind] = (0..<bins).map { i in
+            var votes = [0, 0, 0]
+            for r in 0..<rowCount {
+                let k = r * bins + i
+                guard cnt[k] > 0 else { continue }
+                let col = sum[k] / cnt[k]
+                if -front[k] >= o.gapDepth || bright(col) < darkLimit { votes[2] += 1 }
+                else if simd_distance(col, partColor) <= simd_distance(col, run.dominant) { votes[0] += 1 }
+                else { votes[1] += 1 }
+            }
+            let total = votes.reduce(0, +)
+            guard total > 0, let m = votes.max(), votes.filter({ $0 == m }).count == 1 else { return .unknown }
+            return [Kind.part, .face, .gap][votes.firstIndex(of: m)!]
+        }
+        // 그 자리 점 간격: 가전 둘레(1cm로 남긴 곳) 안이면 1cm, 아니면 2cm.
+        // (점끼리 거리로 재면 깊이가 다른 점이 섞여 실제보다 촘촘하게 나온다)
+        func resolution(at edge: Float) -> Float {
+            let xz = run.t * edge + run.n * run.face
+            let p = SIMD3(xz.x, run.floor + (band.lowerBound + band.upperBound) / 2, xz.z)
+            return run.detail.contains { $0.contains(p) } ? o.detailVoxel : o.voxel
+        }
+        func side(_ edge: Float, _ dir: Int) -> (Float, CabinetGap?) {
+            // 가전 안쪽 4cm에서 바깥으로: 가전 색이 끝나는 곳 → 틈 → 장 앞면
+            var i = Int((edge - Float(dir) * 0.04 - lo) / bin)
+            var lastPart = i
+            var misses = 0
+            while i >= 0, i < bins {
+                switch kinds[i] {
+                case .part: lastPart = i; misses = 0
+                case .unknown: misses += 1
+                default: misses = 99
+                }
+                if misses > 2 { break }
+                i += dir
+            }
+            let partEdge = lo + Float(lastPart) * bin + (dir > 0 ? bin : 0)
+            var j = lastPart + dir
+            while j >= 0, j < bins, abs(Float(j - lastPart)) * bin <= o.gapReach {
+                if kinds[j] == .face {
+                    let faceStart = lo + Float(j) * bin + (dir > 0 ? 0 : bin)
+                    let width = Swift.max(0, (faceStart - partEdge) * Float(dir))
+                    return (partEdge, CabinetGap(side: dir < 0 ? .left : .right, width: width,
+                                                 resolution: resolution(at: partEdge)))
+                }
+                j += dir
+            }
+            return (partEdge, nil)
+        }
+        let (l, gl) = side(left, -1)
+        let (r, gr) = side(right, 1)
+        let edges = r - l >= 0.1 ? l...r : left...right
+        return (edges, [gl, gr].compactMap { $0 })
+    }
+}

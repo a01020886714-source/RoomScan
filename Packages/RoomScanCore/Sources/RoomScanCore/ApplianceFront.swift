@@ -92,7 +92,7 @@ nonisolated public enum ApplianceFront {
                                 options: Options = Options()) -> [LayeredObject] {
         guard !points.isEmpty else { return objects }
         return objects.map { o in
-            guard o.isAppliance, frontCategories.contains(o.category) else { return o }
+            guard o.isAppliance, frontCategories.contains(o.kind) else { return o }
             var u = o
             u.front = measure(o, points: points, floorHeight: floorHeight, options: options)
             return u

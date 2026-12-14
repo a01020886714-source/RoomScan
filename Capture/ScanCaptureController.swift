@@ -668,7 +668,9 @@ final class ScanCaptureController {
                                            detections: [ObjectSighting]) async -> ([LayeredObject], [TextSighting]) {
         let classified = ApplianceBay.annotate(
             ApplianceFront.annotate(
-                ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+                CabinetFront.split(
+                    ObjectLayering.classify(structure: structure, clusters: analysis.clusters, floorHeight: analysis.floorHeight),
+                    points: analysis.points, structure: structure, floorHeight: analysis.floorHeight),
                 points: analysis.points, floorHeight: analysis.floorHeight),
             points: analysis.points, structure: structure, floorHeight: analysis.floorHeight)
         // 가전·수납장 위에서 읽은 글자만 저장한다(다른 글자는 개인정보일 수 있다)
