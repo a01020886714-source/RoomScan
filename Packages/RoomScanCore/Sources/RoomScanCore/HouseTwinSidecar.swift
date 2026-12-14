@@ -349,14 +349,16 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                              sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
                              bay: obj.bay.map(Bay.init), opening: obj.opening)
         }
-        let cabinets = objects.filter { $0.source == .cabinet || ($0.userCategory != nil && $0.source != .roomPlan) }
+        let cabinets = objects.filter { $0.cabinet != nil }
             .compactMap { obj -> Cabinet? in
                 guard let info = obj.cabinet else { return nil }
                 let t = obj.transform
-                let kind = obj.userCategory ?? (obj.category == "storage" ? "storage" : "applianceCandidate")
+                // RoomPlan 상자(싱크대장 등)에 붙인 근거면 RoomPlan 분류를 그대로 쓴다(상자는 RoomPlan.usdz에 있음)
+                let kind = obj.userCategory ?? (obj.source == .roomPlan ? obj.category
+                                                : obj.category == "storage" ? "storage" : "applianceCandidate")
                 // 장 칸 깊이는 열린 칸 안쪽까지 봤을 때만 안다. 가전 후보는 앞면만 보여 깊이를 모른다
                 let depthKnown = info.depth != nil && obj.category == "storage"
-                if obj.category == "storage", !depthKnown {
+                if obj.source == .cabinet, obj.category == "storage", !depthKnown {
                     unknowns.append(Unknown(kind: .cabinetDepth, target: obj.id,
                                             message: "\(obj.displayName) 깊이: 열린 칸 안쪽까지 못 봐 모릅니다(상자는 60cm로 둠)."))
                 }

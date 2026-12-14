@@ -154,7 +154,10 @@ nonisolated public enum CabinetFront {
         public init() {}
     }
 
-    /// 크고 바닥에 붙은 LiDAR 덩어리 중 장 앞면이 보이는 것을 칸 물체로 바꾼다. 다른 물체는 그대로 둔다.
+    /// 바닥에 붙은 LiDAR 덩어리 중 장 앞면이 보이는 것을 칸 물체로 바꾼다. 다른 물체는 그대로 둔다.
+    /// 장 앞면은 둘레 RoomPlan 상자(싱크대장·냉장고 등) 점까지 함께 보고 찾는다(실측 D938A8BC: RoomPlan이 싱크대장·냉장고를
+    /// 잡고 정수기 칸만 남기면 남은 덩어리는 35cm라 혼자서는 장으로 안 보인다). RoomPlan 상자는 그대로 두고,
+    /// 그 상자가 차지한 칸에는 상판·위 빈칸 같은 근거만 붙인다(`LayeredObject.cabinet`).
     /// `structure`: 점을 1cm로 남긴 가전 둘레를 알아 틈의 점 간격을 적는 데 쓴다.
     /// `keeping`: 나누지 않을 덩어리 id(사용자가 층·종류를 직접 고른 덩어리. 나누면 그 선택이 사라진다)
     public static func split(_ objects: [LayeredObject], points: [ScanPoint], structure: [StructurePrimitive] = [],
@@ -167,31 +170,53 @@ nonisolated public enum CabinetFront {
         let candidates = objects.filter { obj in
             guard obj.source == .lidar, !keeping.contains(obj.id), let b = obj.bottomAboveFloor, let t = obj.topAboveFloor else { return false }
             return b <= o.floorContact && t - b >= o.minHeight
-                && Swift.max(obj.dimensions.x, obj.dimensions.z) >= o.minWidth && (obj.pointCount ?? 0) >= o.minPoints
+                && Swift.max(obj.dimensions.x, obj.dimensions.z) >= 0.25 && (obj.pointCount ?? 0) >= o.minPoints
         }.sorted { ($0.pointCount ?? 0) > ($1.pointCount ?? 0) }
+        let roomPlan = objects.filter { $0.source == .roomPlan }
+        var notes: [String: CabinetInfo] = [:]
 
         for blob in candidates {
-            let lo = blob.center - blob.dimensions / 2 - 0.02
-            let hi = blob.center + blob.dimensions / 2 + 0.02
+            let blo = blob.center - blob.dimensions / 2 - 0.02
+            let bhi = blob.center + blob.dimensions / 2 + 0.02
+            // 덩어리에 닿는(30cm 안) RoomPlan 상자까지 넓혀 장 전체를 본다
+            var lo = blo, hi = bhi
+            let near = roomPlan.filter { r in
+                let (a, b) = aabb(r)
+                return all(a .<= bhi + 0.3) && all(b .>= blo - 0.3)
+            }
+            for r in near {
+                let (a, b) = aabb(r)
+                lo = simd_min(lo, a)
+                hi = simd_max(hi, b)
+            }
             var idx: [Int] = []
+            var faceIdx: [Int] = []
+            var wallIdx: [Int] = []
             // 틈은 덩어리 밖(RoomPlan 냉장고 상자 안 점 등)까지 보고 잰다
             var context: [ScanPoint] = []
-            for (i, p) in points.enumerated() where p.label != .structure {
+            for (i, p) in points.enumerated() {
                 let q = p.position
                 guard q.x >= lo.x - 0.2, q.z >= lo.z - 0.2, q.x <= hi.x + 0.2, q.z <= hi.z + 0.2,
                       q.y >= lo.y, q.y <= hi.y else { continue }
-                context.append(p)
-                if !used[i], p.label == .unclassified, q.x >= lo.x, q.z >= lo.z, q.x <= hi.x, q.z <= hi.z,
-                   q.y - floor >= 0.02 {
-                    idx.append(i)
-                }
+                if p.label != .structure { context.append(p) }
+                guard !used[i], q.x >= lo.x, q.z >= lo.z, q.x <= hi.x, q.z <= hi.z, q.y - floor >= 0.02 else { continue }
+                if p.label == .unclassified || p.label == .object { faceIdx.append(i) }
+                // 열린 칸 안쪽 벽면은 RoomPlan 벽 점(structure)이라 깊이 칸에만 쓴다(바닥·천장은 높이로 뺀다)
+                else if p.label == .structure, q.y - floor >= 0.05, q.y <= hi.y - 0.05 { wallIdx.append(i) }
+                if p.label == .unclassified, all(q .>= blo), all(q .<= bhi) { idx.append(i) }
             }
             guard idx.count >= o.minPoints,
-                  var run = analyze(idx.map { points[$0] }, context: context, floor: floor, options: o) else { continue }
-            run.runDepth = throughDepth(run, options: o)
+                  var run = analyze(faceIdx.map { points[$0] }, depthOnly: wallIdx.map { points[$0] }, context: context,
+                                    floor: floor, options: o) else { continue }
             run.detail = detail
+            run.boxes = near.compactMap { known($0, in: run) }
+            run.runDepth = throughDepth(run, options: o)
             let runID = Int(blob.id.dropFirst("lidar:".count)) ?? 0
-            let made = Self.objects(for: run, runID: runID, floor: floor, options: o)
+            let (made, attached) = Self.objects(for: run, runID: runID, floor: floor, options: o)
+            for (id, info) in attached {
+                if var old = notes[id] { old.parts += info.parts; old.counterHeight = old.counterHeight ?? info.counterHeight; notes[id] = old }
+                else { notes[id] = info }
+            }
             guard !made.isEmpty else { continue }
             var inside = 0
             for i in idx where run.contains(points[i].position) {
@@ -207,8 +232,51 @@ nonisolated public enum CabinetFront {
                 replaced[blob.id] = [b] + made
             }
         }
-        guard !replaced.isEmpty else { return objects }
-        return objects.flatMap { replaced[$0.id] ?? [$0] }
+        guard !replaced.isEmpty || !notes.isEmpty else { return objects }
+        return objects.flatMap { o -> [LayeredObject] in
+            if let r = replaced[o.id] { return r }
+            guard let info = notes[o.id] else { return [o] }
+            var u = o
+            u.cabinet = info
+            return [u]
+        }
+    }
+
+    /// 물체 상자의 축 정렬 범위(월드)
+    static func aabb(_ o: LayeredObject) -> (SIMD3<Float>, SIMD3<Float>) {
+        var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
+        let h = o.dimensions / 2
+        for sx: Float in [-1, 1] { for sy: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            let p = o.transform * SIMD4(h.x * sx, h.y * sy, h.z * sz, 1)
+            lo = simd_min(lo, SIMD3(p.x, p.y, p.z))
+            hi = simd_max(hi, SIMD3(p.x, p.y, p.z))
+        } } }
+        return (lo, hi)
+    }
+
+    /// RoomPlan 상자를 장 좌표(가로 u, 바닥에서 높이)로. 앞면이 장 앞면에서 35cm 넘게 떨어지면(다른 줄 가구) 뺀다
+    static func known(_ o: LayeredObject, in run: Run) -> KnownBox? {
+        let h = o.dimensions / 2
+        var u = (Float.infinity, -Float.infinity), w = -Float.infinity
+        for sx: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            let p4 = o.transform * SIMD4(h.x * sx, 0, h.z * sz, 1)
+            let p = SIMD3(p4.x, p4.y, p4.z)
+            let uu = simd_dot(p, run.t)
+            u = (Swift.min(u.0, uu), Swift.max(u.1, uu))
+            w = Swift.max(w, simd_dot(p, run.n) - run.face)
+        } }
+        guard abs(w) <= 0.35 else { return nil }
+        let bottom = o.center.y - h.y - run.floor
+        return KnownBox(id: o.id, category: o.category, u: u.0...u.1, h: bottom...(bottom + o.dimensions.y))
+    }
+
+    struct KnownBox {
+        var id: String
+        var category: String
+        var u: ClosedRange<Float>
+        var h: ClosedRange<Float>
+
+        func contains(u x: Float, h y: Float) -> Bool { u.contains(x) && h.contains(y) }
     }
 
     /// 장 앞면 가전 후보에 물체 탐지가 가전 이름을 붙였으면 근거를 더한다(정수기는 탐지 이름이 없어 전자레인지·오븐으로 보곤 한다)
@@ -248,6 +316,8 @@ nonisolated public enum CabinetFront {
         var runDepth: Float?
         /// 점을 1cm로 남긴 곳
         var detail: [DetailRegion] = []
+        /// 이 장에 들어 있는 RoomPlan 상자(싱크대장·냉장고 …)
+        var boxes: [KnownBox] = []
 
         func k(_ c: Int, _ r: Int) -> Int { r * cols + c }
         func u(_ c: Int) -> Float { u0 + Float(c) * cell }
@@ -261,7 +331,9 @@ nonisolated public enum CabinetFront {
         }
     }
 
-    static func analyze(_ pts: [ScanPoint], context: [ScanPoint] = [], floor: Float, options o: Options) -> Run? {
+    /// `pts`: 앞면 방향을 찾고 깊이 칸을 채울 점. `depthOnly`: 깊이 칸에만 쓸 점(열린 칸 안쪽 RoomPlan 벽면)
+    static func analyze(_ pts: [ScanPoint], depthOnly: [ScanPoint] = [], context: [ScanPoint] = [], floor: Float,
+                        options o: Options) -> Run? {
         // 1. 수평 방향마다 1cm 구간 최빈 — 가장 날카로운 면
         let sample: [SIMD2<Float>] = {
             let all = pts.filter { let h = $0.position.y - floor; return h > 0.1 && h < 2.3 }.map { SIMD2($0.position.x, $0.position.z) }
@@ -313,7 +385,7 @@ nonisolated public enum CabinetFront {
         let t = SIMD3<Float>(n.z, 0, -n.x)
 
         // 3. 2cm 칸: 가장 앞 점 깊이·색
-        let near = pts.filter { let w = simd_dot($0.position, n) - face; return w <= 0.08 && w >= -1.0 }
+        let near = (pts + depthOnly).filter { let w = simd_dot($0.position, n) - face; return w <= 0.08 && w >= -1.0 }
         guard !near.isEmpty else { return nil }
         let us = near.map { simd_dot($0.position, t) }
         let u0 = us.min()!, u1 = us.max()!
@@ -517,6 +589,17 @@ nonisolated public enum CabinetFront {
             if width <= o.panelMaxWidth, leftOpen, rightOpen { cuts.append((c + e) / 2) }
             c = e + 1
         }
+        // RoomPlan 상자 양 끝도 칸 경계로 쓴다(칸막이를 이미 찾았으면 15cm 안의 상자 끝은 칸막이로)
+        let near = Int(0.15 / cell)
+        for b in run.boxes {
+            for edge in [b.u.lowerBound, b.u.upperBound] {
+                let col = Int(((edge - run.u0) / cell).rounded())
+                guard col > run.span.lowerBound + Int(o.minSection / cell), col < run.span.upperBound - Int(o.minSection / cell),
+                      !cuts.contains(where: { abs($0 - col) <= near }) else { continue }
+                cuts.append(col)
+            }
+        }
+        cuts.sort()
         var bounds = [run.span.lowerBound] + cuts + [run.span.upperBound + 1]
         // 너무 좁은 칸은 옆 칸에 붙인다
         var i = 1
@@ -538,7 +621,8 @@ nonisolated public enum CabinetFront {
         sections(run, options: o).flatMap { parts(run, cols: $0, options: o).recesses }.map { ApplianceFront.median($0.values) }.filter { $0 >= o.throughDepth }.max()
     }
 
-    static func objects(for run: Run, runID: Int, floor: Float, options o: Options) -> [LayeredObject] {
+    /// 새 물체(장 칸·가전 후보)와, RoomPlan 상자가 차지한 칸에 붙일 근거(상자 id → 근거)
+    static func objects(for run: Run, runID: Int, floor: Float, options o: Options) -> ([LayeredObject], [String: CabinetInfo]) {
         let cell = run.cell
         let depth = run.runDepth ?? o.defaultDepth
         let sections = Self.sections(run, options: o)
@@ -557,11 +641,24 @@ nonisolated public enum CabinetFront {
         }
 
         var out: [LayeredObject] = []
+        var attached: [String: CabinetInfo] = [:]
+        func insideKnown(_ b: Box) -> Bool {
+            let u = (run.u(b.c0) + run.u(b.c1 + 1)) / 2, h = Float(b.r0 + b.r1 + 1) / 2 * cell
+            return run.boxes.contains { $0.contains(u: u, h: h) }
+        }
         for (si, sec) in sections.enumerated() {
             let index = si + 1
             let su = run.u(sec.lowerBound)...run.u(sec.upperBound + 1)
             let mid = (su.lowerBound + su.upperBound) / 2
-            let (recesses, secFronts) = parts(run, cols: sec, options: o)
+            let secWidth = su.upperBound - su.lowerBound
+            // RoomPlan 상자가 칸 가로 절반 넘게 차지하면 그 칸은 RoomPlan이 잡은 칸
+            let covering = run.boxes.filter { b in
+                Swift.min(b.u.upperBound, su.upperBound) - Swift.max(b.u.lowerBound, su.lowerBound) >= 0.5 * secWidth
+            }
+            let (allRecesses, allFronts) = parts(run, cols: sec, options: o)
+            // RoomPlan 상자 안의 파인 곳·다른 색 앞면(냉장고 문 등)은 이미 잡힌 것
+            let recesses = allRecesses.filter { !insideKnown($0) }
+            let secFronts = allFronts.filter { !insideKnown($0) }
             let secRecess = recesses.map { part($0, .recess, origin: mid) }
             var storageH: ClosedRange<Float> = 0...run.top
             var appliances: [LayeredObject] = []
@@ -598,7 +695,6 @@ nonisolated public enum CabinetFront {
                 appliances.append(obj)
                 // 칸 가로 대부분을 차지하는 가전이 바닥이나 위 끝에 붙어 있으면 장 상자는 그 나머지
                 // (칸 너비에는 칸막이·옆판이 들어 있어, 남는 가로가 25cm 미만이어도 가전이 칸을 차지한 것으로 본다)
-                let secWidth = su.upperBound - su.lowerBound
                 if p.width >= 0.7 * secWidth || secWidth - p.width < 0.25 {
                     if p.bottomAboveFloor <= 0.1 {
                         storageH = Swift.max(storageH.lowerBound, p.topAboveFloor)...storageH.upperBound
@@ -607,12 +703,32 @@ nonisolated public enum CabinetFront {
                     }
                 }
             }
+            let counter = secRecess.first { r in
+                r.bottomAboveFloor >= 0.7 && r.bottomAboveFloor <= 1.05 && r.depth >= o.throughDepth
+            }?.bottomAboveFloor
+            if !covering.isEmpty {
+                // RoomPlan이 잡은 칸: 상자는 그대로 두고 근거만 아래 수납장(없으면 싱크대) 상자에 붙인다
+                out += appliances
+                let target = covering.filter { $0.category == "storage" }.min { $0.h.lowerBound < $1.h.lowerBound }
+                    ?? covering.first { $0.category == "sink" }
+                if let target, !secRecess.isEmpty || counter != nil {
+                    let off = mid - (target.u.lowerBound + target.u.upperBound) / 2
+                    let shifted = secRecess.map { r -> CabinetPart in
+                        var r = r
+                        r.left += off
+                        r.right += off
+                        return r
+                    }
+                    attached[target.id] = CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
+                                                      parts: shifted, counterHeight: counter, gaps: [])
+                }
+                continue
+            }
+            // RoomPlan 칸 옆 좁고 평평한 띠(옆판·벽 모서리)는 칸으로 만들지 않는다(실측: 냉장고 오른쪽 30cm 띠)
+            if recesses.isEmpty, appliances.isEmpty, secWidth < 0.4, !run.boxes.isEmpty { continue }
             // 파인 곳·칸막이·가전 후보가 하나도 없는 평평한 덩어리는 장인지 확실하지 않아 '확인 필요'로 둔다
             let structured = sections.count > 1 || !recesses.isEmpty || !appliances.isEmpty
             if storageH.upperBound - storageH.lowerBound >= 0.15 {
-                let counter = secRecess.first { r in
-                    r.bottomAboveFloor >= 0.7 && r.bottomAboveFloor <= 1.05 && r.depth >= o.throughDepth
-                }?.bottomAboveFloor
                 var desc: [String] = []
                 if let counter { desc.append(String(format: "상판 %.0fcm", counter * 100)) }
                 desc += secRecess.map { String(format: "파인 곳 %.0f×%.0fcm 깊이 %.0fcm", $0.width * 100, $0.height * 100, $0.depth * 100) }
@@ -632,7 +748,7 @@ nonisolated public enum CabinetFront {
             }
             out += appliances
         }
-        return out
+        return (out, attached)
     }
 
     static func guessKind(_ p: CabinetPart, options o: Options) -> String? {

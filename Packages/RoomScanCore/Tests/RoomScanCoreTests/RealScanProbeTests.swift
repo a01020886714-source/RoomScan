@@ -24,7 +24,7 @@ struct RealScanProbeTests {
             let all = ObjectEvidence.annotate(split, text: loaded.textSightings, detections: loaded.detections,
                                               points: loaded.points, floorHeight: file.floorHeight)
             print("[cab] \(meta.id.uuidString.prefix(8)) 물체 \(rules.count)→\(all.count) \(took)")
-            for o in all where o.source == .cabinet {
+            for o in all where o.cabinet != nil {
                 var line = String(format: "[cab]  %@ %@ 상자 %.0f×%.0f×%.0f 바닥 %.0f–%.0f", o.displayName, o.layer.rawValue,
                                   o.dimensions.x * 100, o.dimensions.y * 100, o.dimensions.z * 100,
                                   (o.bottomAboveFloor ?? 0) * 100, (o.topAboveFloor ?? 0) * 100)

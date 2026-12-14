@@ -87,6 +87,28 @@ struct CabinetFrontTests {
         for g in gaps { #expect(abs(g.width - 0.04) <= 0.015, "\(g.side) \(g.width)") }
     }
 
+    @Test("RoomPlan이 싱크대장을 잡았으면 그 상자는 두고 근거만 붙이며, 정수기 칸은 따로 만든다")
+    func keepsRoomPlanBoxes() throws {
+        var pts = Self.cabinet()
+        // RoomPlan 싱크대장 상자(아래 장 0–0.9m, 가로 0–0.7) 안 점은 object로
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0.35, 0.45, -0.3, 1)
+        let sinkBase = LayeredObject(id: "roomplan:sink-base", source: .roomPlan, category: "storage", layer: .fixed,
+                                     reason: "RoomPlan", transform: t, dimensions: SIMD3(0.7, 0.9, 0.6),
+                                     bottomAboveFloor: 0, topAboveFloor: 0.9)
+        for i in pts.indices where pts[i].position.x < 0.7 && pts[i].position.y < 0.9 { pts[i].label = .object }
+        let rest = pts.filter { $0.label == .unclassified }
+        let out = CabinetFront.split([sinkBase, Self.blob(rest)], points: pts, floorHeight: 0)
+        let base = try #require(out.first { $0.id == sinkBase.id })
+        #expect(base.dimensions == sinkBase.dimensions)
+        #expect(abs((base.cabinet?.counterHeight ?? 0) - 0.9) < 0.04)
+        #expect(base.cabinet?.parts.contains { $0.kind == .recess && abs($0.depth - 0.6) < 0.03 } == true)
+        // 싱크대 칸은 RoomPlan이 잡았으니 새 장 칸은 정수기 칸 위 선반뿐
+        let storage = out.filter { $0.source == .cabinet && $0.category == "storage" }
+        #expect(storage.count == 1 && (storage.first?.bottomAboveFloor ?? 0) >= 1.3)
+        #expect(out.contains { $0.applianceHint?.guess == "waterPurifier" })
+    }
+
     @Test("틈이 없으면 0으로 잰다")
     func noGap() throws {
         let pts = Self.cabinet(gap: 0)
