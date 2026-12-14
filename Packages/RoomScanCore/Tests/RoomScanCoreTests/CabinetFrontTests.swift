@@ -156,6 +156,26 @@ struct CabinetFrontTests {
         #expect(!out.contains { $0.source == .cabinet })
     }
 
+    @Test("칸 안 물건이 뒤판 절반을 가려도 입구를 나누지 않고 관측한 안쪽 깊이를 잰다")
+    func partiallyObscuredLocker() throws {
+        let (points, box) = Self.lockers()
+        var obscured = points.map { point in
+            var point = point
+            if point.position.z < -0.4, point.position.y < 1.66 {
+                point.position.z = -0.15
+            }
+            return point
+        }
+        obscured.append(ScanPoint(position: SIMD3(1.30, 1.72, -0.46), color: Self.white, label: .object))
+        let result = CabinetFront.split([box], points: obscured, floorHeight: 0)
+        let parts = result.first?.cabinet?.parts.filter { $0.kind == .recess } ?? []
+        #expect(parts.count == 1)
+        let opening = try #require(parts.first)
+        #expect(abs(opening.width - 0.35) < 0.04)
+        #expect(abs(opening.height - 0.35) < 0.04)
+        #expect(abs(opening.depth - 0.42) < 0.03)
+    }
+
     @Test("문이 다 닫힌 사물함에는 파인 곳을 붙이지 않는다")
     func closedLockersHaveNoRecess() {
         let (pts, box) = Self.lockers(open: false)

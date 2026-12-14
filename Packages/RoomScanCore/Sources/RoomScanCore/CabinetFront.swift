@@ -608,16 +608,28 @@ nonisolated public enum CabinetFront {
 
     /// `cols`: 칸 하나(칸막이 사이)만 본다. 칸을 넘어 이어지면 상판 모서리 같은 띠가 옆 칸 가전과 한 조각이 된다
     static func parts(_ run: Run, cols: ClosedRange<Int>? = nil, options o: Options,
-                      includeFronts: Bool = true) -> (recesses: [Box], fronts: [Box]) {
+                      insideStorage: Bool = false) -> (recesses: [Box], fronts: [Box]) {
         let cell = run.cell
-        let recesses = components(run, cols: cols, diagonal: false, include: { c, r in
+        func isRecess(_ c: Int, _ r: Int) -> Bool {
             run.depth[run.k(c, r)].map { $0 >= o.recessMin } ?? false
-        }, join: { a, b in abs((run.depth[a] ?? 0) - (run.depth[b] ?? 0)) <= o.recessJoin })
+        }
+        func hasEnoughCoverage(_ b: Box) -> Bool {
+            Float(b.c1 - b.c0 + 1) * cell >= o.minRecess.x && Float(b.r1 - b.r0 + 1) * cell >= o.minRecess.y
+                && Float(b.cells) >= o.minFill * Float(b.area)
+        }
+        // 입구 크기는 앞면 테두리로, 깊이는 입구 안에서 넓게 관측된 가장 깊은 면으로 잰다.
+        // 중간에 튀어나온 물건이나 옆판 때문에 같은 입구를 여러 칸으로 나누지 않는다.
+        let enclosed = insideStorage ? components(run, cols: cols, diagonal: false, include: isRecess, join: { _, _ in true })
+            .filter(hasEnoughCoverage)
+            .compactMap { enclosedRecess($0, run: run, options: o) } : []
+        let fragments = components(run, cols: cols, diagonal: false, include: isRecess,
+                                   join: { a, b in abs((run.depth[a] ?? 0) - (run.depth[b] ?? 0)) <= o.recessJoin })
+            .filter(hasEnoughCoverage)
             .filter { b in
-                Float(b.c1 - b.c0 + 1) * cell >= o.minRecess.x && Float(b.r1 - b.r0 + 1) * cell >= o.minRecess.y
-                    && Float(b.cells) >= o.minFill * Float(b.area)
+                !enclosed.contains { $0.c0 <= b.c0 && b.c1 <= $0.c1 && $0.r0 <= b.r0 && b.r1 <= $0.r1 }
             }
-        guard includeFronts else { return (recesses, []) }
+        let recesses = enclosed + fragments
+        guard !insideStorage else { return (recesses, []) }
         // 반사·상판 모서리 같은 작은 조각(10칸 = 40cm² 미만)은 버린다
         var fronts = components(run, cols: cols, diagonal: true, include: { c, r in isOther(run, run.k(c, r), o) },
                                 join: { _, _ in true }).filter { $0.cells >= 10 }
@@ -646,6 +658,37 @@ nonisolated public enum CabinetFront {
                 && Float(b.cells) >= o.minFrontFill * Float(b.area)
         }
         return (recesses, fronts)
+    }
+
+    /// 실제 앞면 점이 네 변에서 각각 60% 이상 보이면 입구로 본다.
+    static func enclosedRecess(_ box: Box, run: Run, options o: Options) -> Box? {
+        guard box.c0 > run.span.lowerBound, box.c1 < run.span.upperBound,
+              box.r0 > 0, box.r1 < run.rows - 1 else { return nil }
+        let columns = box.c0...box.c1
+        let rows = box.r0...box.r1
+        func horizontalRim(_ row: Int) -> Bool {
+            let faces = columns.filter { isFace(run, run.k($0, row), o) }.count
+            return 5 * faces >= 3 * columns.count
+        }
+        func verticalRim(_ column: Int) -> Bool {
+            let faces = rows.filter { isFace(run, run.k(column, $0), o) }.count
+            return 5 * faces >= 3 * rows.count
+        }
+        guard horizontalRim(box.r0 - 1), horizontalRim(box.r1 + 1),
+              verticalRim(box.c0 - 1), verticalRim(box.c1 + 1) else { return nil }
+
+        // 한두 개의 깊은 점은 뒤판으로 보지 않는다. 4cm 띠가 입구 면적의 20%를 채워야 한다.
+        let depths = box.values.sorted(by: >)
+        let minimum = max(6, (box.area + 4) / 5)
+        var end = 0
+        for start in depths.indices {
+            while end < depths.count, depths[start] - depths[end] <= 0.04 { end += 1 }
+            guard end - start >= minimum else { continue }
+            var measured = box
+            measured.values = Array(depths[start..<end])
+            return measured
+        }
+        return nil
     }
 
     /// 칸막이(위아래로 거의 다 앞면인 좁은 세로줄, 양옆은 파인 곳이 많음)로 장 가로를 나눈다
@@ -752,7 +795,7 @@ nonisolated public enum CabinetFront {
             let covering = run.boxes.filter { b in
                 Swift.min(b.u.upperBound, su.upperBound) - Swift.max(b.u.lowerBound, su.lowerBound) >= 0.5 * secWidth
             }
-            let (allRecesses, allFronts) = parts(run, cols: sec, options: o, includeFronts: !insideOnly)
+            let (allRecesses, allFronts) = parts(run, cols: sec, options: o, insideStorage: insideOnly)
             // RoomPlan 상자 안의 파인 곳·다른 색 앞면(냉장고 문 등)은 이미 잡힌 것
             let recesses = allRecesses.filter(keepRecess)
             let secFronts = allFronts.filter { !insideKnown($0) }
