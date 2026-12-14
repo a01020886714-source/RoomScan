@@ -24,6 +24,11 @@ struct RealScanProbeTests {
             let all = ObjectEvidence.annotate(split, text: loaded.textSightings, detections: loaded.detections,
                                               points: loaded.points, floorHeight: file.floorHeight)
             print("[cab] \(meta.id.uuidString.prefix(8)) 물체 \(rules.count)→\(all.count) \(took)")
+            // `ROOMSCAN_DUMP=<폴더>`: 나눈 결과를 스캔마다 JSON으로 남긴다(그림으로 사진과 대조할 때)
+            if let dump = ProcessInfo.processInfo.environment["ROOMSCAN_DUMP"] {
+                let url = URL(filePath: dump, directoryHint: .isDirectory).appending(path: "\(meta.id.uuidString).json")
+                try JSONEncoder().encode(ObjectLayerFile(floorHeight: file.floorHeight, objects: all)).write(to: url)
+            }
             for o in all where o.cabinet != nil {
                 var line = String(format: "[cab]  %@ %@ 상자 %.0f×%.0f×%.0f 바닥 %.0f–%.0f", o.displayName, o.layer.rawValue,
                                   o.dimensions.x * 100, o.dimensions.y * 100, o.dimensions.z * 100,
@@ -34,7 +39,7 @@ struct RealScanProbeTests {
                     for p in c.parts {
                         line += String(format: "\n[cab]     %@ x %.0f…%.0f 바닥 %.0f–%.0f (%.0f×%.0f) 깊이 %.0f", p.kind.rawValue,
                                        p.left * 100, p.right * 100, p.bottomAboveFloor * 100, p.topAboveFloor * 100,
-                                       p.width * 100, p.height * 100, p.depth * 100)
+                                       p.width * 100, p.height * 100, p.depth * 100) + (p.depthAtLeast == true ? " 이상" : "")
                     }
                     for g in c.gaps { line += String(format: "\n[cab]     틈 %@ %.1fcm (점 간격 %.1f)", g.side.rawValue, g.width * 100, g.resolution * 100) }
                 }

@@ -206,6 +206,36 @@ struct CabinetFrontTests {
         return (pts, [box("roomplan:lower", y: 0...0.9), box("roomplan:upper", y: 1.5...2.2)])
     }
 
+    @Test("주방처럼 윗장이 아랫장보다 뒤로 들어가 있어도 상판~윗장 밑 띠만 공간으로 잰다")
+    func setbackUpperKitchen() throws {
+        var pts: [ScanPoint] = []
+        for x in stride(from: Float(0), through: 0.8, by: 0.01) {
+            for y in stride(from: Float(0.02), through: 2.2, by: 0.01) {
+                if y < 0.9 { pts.append(ScanPoint(position: SIMD3(x, y, 0), color: Self.teal, label: .object)) }
+                else if y < 1.5 { pts.append(ScanPoint(position: SIMD3(x, y, -0.6), color: Self.back, label: .structure)) }
+                else { pts.append(ScanPoint(position: SIMD3(x, y, -0.25), color: Self.white, label: .object)) }
+            }
+        }
+        func box(_ id: String, y: ClosedRange<Float>, front: Float) -> LayeredObject {
+            var t = matrix_identity_float4x4
+            let depth = 0.6 + front
+            t.columns.3 = SIMD4(0.4, (y.lowerBound + y.upperBound) / 2, front - depth / 2, 1)
+            return LayeredObject(id: id, source: .roomPlan, category: "storage", layer: .fixed, reason: "RoomPlan",
+                                 transform: t, dimensions: SIMD3(0.8, y.upperBound - y.lowerBound, depth),
+                                 bottomAboveFloor: y.lowerBound, topAboveFloor: y.upperBound)
+        }
+        let boxes = [box("roomplan:lower", y: 0...0.9, front: 0), box("roomplan:upper", y: 1.5...2.2, front: -0.25)]
+        let out = CabinetFront.split(boxes, points: pts, floorHeight: 0)
+        let spaces = out.filter(\.isSpace)
+        #expect(spaces.count == 1, "\(spaces.map { ($0.displayName, $0.dimensions) })")
+        let space = try #require(spaces.first)
+        // 윗장 밑면(1.5) 위로 넘지 않는다
+        #expect(abs((space.bottomAboveFloor ?? 0) - 0.9) < 0.03 && abs((space.topAboveFloor ?? 0) - 1.5) < 0.03,
+                "\(space.bottomAboveFloor ?? 0)–\(space.topAboveFloor ?? 0)")
+        #expect(abs(space.dimensions.z - 0.6) < 0.03, "\(space.dimensions)")
+        #expect(abs(space.dimensions.x - 0.8) < 0.05)
+    }
+
     @Test("RoomPlan이 위·아래 장만 잡으면 그 사이 들어간 가운데 공간을 따로 만든다", arguments: [true, false])
     func spaceBetweenUpperAndLower(sides: Bool) throws {
         let (pts, boxes) = Self.upperLower(sides: sides)
@@ -245,7 +275,9 @@ struct CabinetFrontTests {
         #expect(reopened.first { $0.id == chosen.id }?.layer == .temporary)
     }
 
-    @Test("가운데 공간에 물건이 있어도 한 공간으로 재고, 뒤판이 거의 가려지면 '이상'으로 적는다", arguments: [0.3, 0.9])
+    /// 0.3·0.9: 뒤판이 일부라도(공간 넓이의 15% 넘게) 보이면 그 깊이를 그대로 잰다.
+    /// 1.0: 뒤판이 귀퉁이만 보이면 보이는 앞쪽까지만 재고 '이상'으로 적는다.
+    @Test("가운데 공간에 물건이 있어도 한 공간으로 재고, 뒤판이 거의 가려지면 '이상'으로 적는다", arguments: [0.3, 0.9, 1.0])
     func itemsInMiddleSpace(hidden: Float) throws {
         var (pts, boxes) = Self.upperLower(sides: true)
         // 가운데 칸 바닥 쪽에 물건(앞면에서 15cm 안쪽): 가로의 `hidden` 비율, 높이 0.9–1.2
@@ -271,8 +303,8 @@ struct CabinetFrontTests {
         let space = try #require(spaces.first)
         #expect(abs(space.dimensions.x - 0.74) < 0.05 && abs(space.dimensions.y - 0.6) < 0.04, "\(space.dimensions)")
         let part = try #require(space.cabinet?.parts.first)
-        if hidden < 0.5 {
-            #expect(abs(space.dimensions.z - 0.55) < 0.03)
+        if hidden < 1 {
+            #expect(abs(space.dimensions.z - 0.55) < 0.03, "\(space.dimensions.z)")
             #expect(part.depthAtLeast != true)
         } else {
             #expect(part.depthAtLeast == true, "\(space.dimensions.z)")
