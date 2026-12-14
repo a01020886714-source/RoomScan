@@ -62,6 +62,26 @@ nonisolated enum HouseTwinExport {
         objects.filter { $0.layer == .temporary && $0.isAppliance }.count
     }
 
+    /// 저장된 스캔 하나로 하우스트윈 파일(USDZ + 정보 파일)을 만든다.
+    /// 물체 층은 objects.json(스캔 저장 때 가전 앞면·자리 깊이·글자·물체 인식까지 붙인 것) 그대로 쓴다.
+    /// 하우스트윈 앱이 스캔을 마친 바로 뒤에 부른다(결과 화면을 거치지 않음).
+    @concurrent
+    static func make(scanID id: UUID, store: ScanStore) async throws -> Output {
+        let loaded = try store.load(id: id)
+        let file = loaded.objects
+        let objects = file?.all ?? []
+        let evidence = ScanEvidence.measure(points: loaded.points, structure: loaded.structure)
+        var alignment = loaded.metadata.alignment
+        if alignment != nil, alignment?.surfaceOffset == nil, !loaded.points.isEmpty {
+            alignment = StructureAnalysis.alignment(points: loaded.points, structure: loaded.structure)
+        }
+        let sidecar = HouseTwinSidecar.make(
+            scan: .init(id: id, createdAt: loaded.metadata.createdAt, appVersion: loaded.metadata.appVersion),
+            objects: objects, walls: evidence.walls, floorHeight: file?.floorHeight, levels: evidence.levels,
+            alignment: alignment, hasPoints: evidence.hasPoints)
+        return try await make(packageURL: loaded.packageURL, objects: objects, sidecar: sidecar)
+    }
+
     /// 새 임시 폴더에 `RoomPlan.usdz`를 만든다
     @concurrent
     static func make(packageURL: URL, objects: [LayeredObject], sidecar: HouseTwinSidecar? = nil) async throws -> Output {
@@ -81,5 +101,21 @@ nonisolated enum HouseTwinExport {
         }
         return Output(url: url, sidecarURL: sidecarURL, removed: filtered.removed, kept: filtered.kept,
                       keptAppliances: keptApplianceCount(objects))
+    }
+}
+
+/// 벽마다 실제 벽면 위치·본 구간, 바닥·천장 높이 (모르는 값·하우스트윈 정보 파일에 쓴다)
+nonisolated struct ScanEvidence: Sendable {
+    var walls: [WallEvidence]
+    var levels: StructureAnalysis.Levels?
+    var hasPoints: Bool
+
+    static let empty = ScanEvidence(walls: [], levels: nil, hasPoints: false)
+
+    static func measure(points: [ScanPoint], structure: [StructurePrimitive]) -> ScanEvidence {
+        let walls = structure.filter { $0.kind == .wall }
+        return ScanEvidence(walls: points.isEmpty ? [] : WallEvidenceAnalysis.analyze(points: points, structure: structure),
+                            levels: walls.isEmpty ? nil : StructureAnalysis.estimatedLevels(points: points, walls: walls),
+                            hasPoints: !points.isEmpty)
     }
 }

@@ -13,7 +13,7 @@ final class ResultModel {
     private(set) var objects: [LayeredObject] = []
     private(set) var saveError: String?
     private var floorHeight: Float?
-    private var evidence = Evidence(walls: [], levels: nil, hasPoints: false)
+    private var evidence = ScanEvidence.empty
     private var scanID: UUID?
     private var store: ScanStore?
 
@@ -95,18 +95,10 @@ final class ResultModel {
         var evidence: Evidence
     }
 
-    /// 벽마다 실제 벽면 위치·본 구간, 바닥·천장 높이 (모르는 값·하우스트윈 정보 파일에 쓴다)
-    struct Evidence: Sendable {
-        var walls: [WallEvidence]
-        var levels: StructureAnalysis.Levels?
-        var hasPoints: Bool
-    }
+    typealias Evidence = ScanEvidence
 
     nonisolated static func evidence(points: [ScanPoint], structure: [StructurePrimitive]) -> Evidence {
-        let walls = structure.filter { $0.kind == .wall }
-        return Evidence(walls: points.isEmpty ? [] : WallEvidenceAnalysis.analyze(points: points, structure: structure),
-                        levels: walls.isEmpty ? nil : StructureAnalysis.estimatedLevels(points: points, walls: walls),
-                        hasPoints: !points.isEmpty)
+        ScanEvidence.measure(points: points, structure: structure)
     }
 
     /// 파일 읽기·PLY 디코딩·물체 층 나누기·SceneKit 버퍼 준비 (메인 밖)

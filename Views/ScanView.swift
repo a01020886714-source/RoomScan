@@ -10,15 +10,20 @@ struct RoomCaptureContainer: UIViewRepresentable {
 
 /// 스캔 화면 진입점. 컨트롤러(ARSession·RoomCaptureView 포함)는 화면이 처음 나타날 때 한 번만 만든다.
 /// (init에서 만들면 부모가 다시 그려질 때마다 버려지는 세션 객체가 생긴다.)
+/// 화면 이동은 부르는 쪽이 정한다: Room Scan 앱은 결과 화면으로, 하우스트윈 앱은 집 만들기로 간다.
 struct ScanView: View {
     let store: ScanStore
+    /// 저장을 마친 스캔 번호
+    let onFinished: (UUID) -> Void
+    /// 취소·버리기·저장 실패 후 돌아가기
+    let onCancel: () -> Void
     @State private var controller: ScanCaptureController?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let controller {
-                ScanSessionView(controller: controller)
+                ScanSessionView(controller: controller, onFinished: onFinished, onCancel: onCancel)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -34,9 +39,9 @@ struct ScanView: View {
 /// 한 줄 실시간 안내, 수집 상태, 완료 버튼을 얹는다.
 private struct ScanSessionView: View {
     let controller: ScanCaptureController
+    let onFinished: (UUID) -> Void
+    let onCancel: () -> Void
     @State private var showDiagnostics = false
-    @Environment(AppRouter.self) private var router
-    @Environment(ScanLibrary.self) private var library
 
     var body: some View {
         ZStack {
@@ -63,12 +68,7 @@ private struct ScanSessionView: View {
             controller.cancel()
         }
         .onChange(of: controller.phase) { _, phase in
-            if case .finished(let id) = phase {
-                Task {
-                    await library.reload()
-                    router.showResult(id)
-                }
-            }
+            if case .finished(let id) = phase { onFinished(id) }
         }
         .sensoryFeedback(.warning, trigger: controller.warningCount)
         .alert(controller.extraSweepPrompt?.title ?? "",
@@ -84,7 +84,7 @@ private struct ScanSessionView: View {
 
     private func cancel() {
         controller.cancel()
-        router.popToRoot()
+        onCancel()
     }
 }
 

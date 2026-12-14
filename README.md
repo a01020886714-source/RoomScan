@@ -109,6 +109,21 @@ UGScan 공개 문서(helps.ugscan.com)의 LiDAR 스캔·결과 확인 흐름(천
 
 Swift 6 언어 모드에 기본 MainActor 격리와 Approachable Concurrency를 켰습니다. 무거운 작업은 `@concurrent` 함수와 actor에서만 실행합니다.
 
+## 하우스트윈 앱에 넣기
+
+하우스트윈 iOS 앱 첫 화면의 "아이폰으로 스캔하기 → 시작"은 이 저장소의 스캔 화면을 그대로 띄운다.
+Room Scan이 원본이고, 하우스트윈 앱에는 `scripts/sync-to-housetwin.sh`로 복사한다(`apps/ios/HouseTwin/RoomScan/`).
+
+- 복사하는 것: RoomScanCore 소스, `Capture/`, `Views/ScanView.swift`, `App/DeviceSupport.swift`
+- 복사하지 않는 것: Room Scan 첫 화면·결과 화면, 물체 인식 모델(사용 허가 확인 전, 없으면 물체 인식만 꺼짐)
+- 스캔 화면은 끝나면 `onFinished(스캔 번호)`, 취소하면 `onCancel()`을 부른다. 화면 이동은 부르는 앱이 정한다.
+- 스캔을 마치면 `HouseTwinExport.make(scanID:store:)`로 하우스트윈용 `RoomPlan.usdz`(임시 물체 뺌)와 정보 파일을 만든다.
+  하우스트윈 앱은 USDZ를 기존 "3D로 만들기" 업로드로 서버에 올린다. 스캔 원본(점·사진 없는 깊이 데이터)은 기기 안에만 남는다.
+
+```bash
+scripts/sync-to-housetwin.sh            # 기본 경로: ~/Desktop/하우스트윈 모바일 앱/HouseTwin-mobile
+```
+
 ## 빌드와 테스트
 
 ```sh

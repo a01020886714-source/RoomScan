@@ -24,7 +24,15 @@ struct RootView: View {
             HomeView()
                 .navigationDestination(for: Route.self) { route in
                     switch route {
-                    case .scan: ScanView(store: library.store)
+                    case .scan:
+                        ScanView(store: library.store,
+                                 onFinished: { id in
+                                     Task {
+                                         await library.reload()
+                                         router.showResult(id)
+                                     }
+                                 },
+                                 onCancel: { router.popToRoot() })
                     case .result(let id): ResultView(scanID: id)
                     }
                 }
