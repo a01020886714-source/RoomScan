@@ -108,15 +108,26 @@ nonisolated public struct LayeredObject: Codable, Sendable, Equatable, Identifia
         ObjectLayering.applianceCategories.contains(kind) && (source == .roomPlan || userCategory != nil)
     }
 
+    /// 장 앞면보다 들어간 빈 공간(`CabinetFront`). 물건이 아니라 비어 있는 부피라 공간을 막지 않는다
+    public static let spaceCategory = "recessSpace"
+    public var isSpace: Bool { category == Self.spaceCategory }
+
     /// 화면에 보일 이름
     public var displayName: String {
+        if isSpace {
+            return String(format: "들어간 공간 %.0f×%.0f cm", dimensions.x * 100, dimensions.y * 100)
+        }
         if let userCategory { return ObjectLayering.koreanName(userCategory) }
         switch source {
         case .roomPlan: return ObjectLayering.koreanName(category)
         case .lidar: return "미분류 덩어리 #\(id.dropFirst("lidar:".count))"
         case .cabinet:
             let number = cabinet.map { "\($0.run)-\($0.index)" } ?? String(id.dropFirst("cabinet:".count))
-            if category == "storage" { return "수납장 칸 \(number)" }
+            if category == "storage" {
+                // 들어간 띠로 위아래가 나뉜 조각: "-p2" …
+                let piece = id.range(of: "-p", options: .backwards).map { " · \(id[$0.upperBound...])번째 조각" } ?? ""
+                return "수납장 칸 \(number)" + piece
+            }
             return "가전 후보 \(number)" + (applianceHint?.guess.map { " (\(ObjectLayering.koreanName($0))?)" } ?? "")
         }
     }
@@ -375,6 +386,7 @@ nonisolated public enum ObjectLayering {
     public static func koreanName(_ category: String) -> String {
         switch category {
         case "storage": "수납장"
+        case "recessSpace": "들어간 공간"
         case "table": "테이블"
         case "chair": "의자"
         case "sofa": "소파"

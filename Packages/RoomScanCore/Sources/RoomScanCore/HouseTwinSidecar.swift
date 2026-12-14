@@ -145,7 +145,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
     /// 상자: 가운데·방향(yaw, RoomPlan 상자와 같은 방식)·크기(가로·높이·깊이). 깊이를 모르면 `depthKnown` false(60cm로 둠)
     public struct Cabinet: Codable, Sendable, Equatable {
         public var id: String
-        /// `storage` 장 칸 · `applianceCandidate` 장 앞면에서 색이 다른 가전 후보 · 사용자가 고른 종류(정수기 등)
+        /// `storage` 장 칸 · `recessSpace` 장 앞면보다 들어간 빈 공간(위·아래 장 사이 빈칸, 열린 칸) ·
+        /// `applianceCandidate` 장 앞면에서 색이 다른 가전 후보 · 사용자가 고른 종류(정수기 등)
         public var kind: String
         /// 사용자가 직접 고른 종류. 없으면 null
         public var userCategory: String?
@@ -355,9 +356,17 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                 let t = obj.transform
                 // RoomPlan 상자(싱크대장 등)에 붙인 근거면 RoomPlan 분류를 그대로 쓴다(상자는 RoomPlan.usdz에 있음)
                 let kind = obj.userCategory ?? (obj.source == .roomPlan ? obj.category
-                                                : obj.category == "storage" ? "storage" : "applianceCandidate")
+                                                : obj.category == "storage" ? "storage"
+                                                : obj.isSpace ? "recessSpace" : "applianceCandidate")
                 // 장 칸 깊이는 열린 칸 안쪽까지 봤을 때만 안다. 가전 후보는 앞면만 보여 깊이를 모른다
-                let depthKnown = info.depth != nil && obj.category == "storage"
+                // 들어간 공간의 깊이는 앞면에서 안쪽 면까지 직접 잰 값이다
+                let depthKnown = (info.depth != nil && obj.category == "storage")
+                    || (obj.isSpace && info.parts.first?.depthAtLeast != true)
+                if obj.isSpace, !depthKnown {
+                    unknowns.append(Unknown(kind: .cabinetDepth, target: obj.id,
+                                            message: String(format: "%@ 깊이: 안쪽 물건에 가려 %.0fcm 이상이라는 것만 압니다.",
+                                                            obj.displayName, obj.dimensions.z * 100)))
+                }
                 if obj.source == .cabinet, obj.category == "storage", !depthKnown {
                     unknowns.append(Unknown(kind: .cabinetDepth, target: obj.id,
                                             message: "\(obj.displayName) 깊이: 열린 칸 안쪽까지 못 봐 모릅니다(상자는 60cm로 둠)."))

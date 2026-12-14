@@ -293,7 +293,7 @@ struct PointCloudSceneView: UIViewRepresentable {
             let layer = layers[o.id] ?? o.layer
             node.isHidden = layer == .temporary && !showTemporary
             if c.appliedLayers[o.id] != layer {
-                Self.style(node, for: layer, appliance: o.isAppliance)
+                Self.style(node, for: layer, appliance: o.isAppliance, space: o.isSpace)
                 c.appliedLayers[o.id] = layer
             }
         }
@@ -438,27 +438,21 @@ struct PointCloudSceneView: UIViewRepresentable {
         node.simdTransform = o.transform
         node.name = o.id
         node.categoryBitMask = objectCategory
-        // 장 안 파인 곳(열린 칸·열린 선반)을 흰 선 상자로 그린다. 누르기는 바깥 상자가 받는다(이름 없음)
-        let inverse = o.transform.inverse
-        for p in o.cabinet?.parts ?? [] where p.kind == .recess {
-            guard let world = p.worldTransform else { continue }
-            let box = SCNBox(width: CGFloat(max(p.width, 0.02)), height: CGFloat(max(p.height, 0.02)),
-                             length: CGFloat(max(p.depth, 0.02)), chamferRadius: 0)
-            let m = material(.white)
-            m.fillMode = .lines
-            m.readsFromDepthBuffer = false
-            box.materials = [m]
-            let child = SCNNode(geometry: box)
-            child.simdTransform = inverse * world
-            child.renderingOrder = 10
-            node.addChildNode(child)
-        }
         return node
     }
 
     /// 가구: 보라 면 · 기존 가전: 청록 면(장과 구별) · 임시 물체: 반투명 노랑 면(가전은 반투명 청록) · 확인 필요: 주황 선
-    static func style(_ node: SCNNode, for layer: ObjectLayer, appliance: Bool = false) {
+    /// · 들어간 공간(장 안 빈 부피): 흰 선, 장 상자에 가려도 보이게 맨 위에
+    static func style(_ node: SCNNode, for layer: ObjectLayer, appliance: Bool = false, space: Bool = false) {
         guard let m = node.geometry?.firstMaterial else { return }
+        if space {
+            m.diffuse.contents = UIColor.white
+            m.fillMode = .lines
+            m.transparency = layer == .temporary ? 0.4 : 1
+            m.readsFromDepthBuffer = false
+            node.renderingOrder = 10
+            return
+        }
         m.diffuse.contents = appliance && layer != .review ? applianceColor : color(for: layer)
         m.fillMode = layer == .review ? .lines : .fill
         m.transparency = layer == .temporary ? 0.55 : 1

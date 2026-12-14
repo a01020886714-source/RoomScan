@@ -292,7 +292,7 @@ struct ResultView: View {
                                 model.setLayer(layer, for: o.id)
                             }
                         }
-                        Button("종류 바꾸기…") { kindTargetID = o.id }
+                        if !o.isSpace { Button("종류 바꾸기…") { kindTargetID = o.id } }
                     } message: { o in
                         Text(o.summary)
                     }
@@ -395,14 +395,11 @@ struct ResultView: View {
                 let fixed = model.objects(in: .fixed)
                 let appliances = model.objects.filter(\.isAppliance).count
                 Text("가전 \(appliances)").foregroundStyle(.teal)
-                Text("가구 \(fixed.count - fixed.filter(\.isAppliance).count)").foregroundStyle(.purple)
+                Text("가구 \(fixed.count - fixed.filter { $0.isAppliance || $0.isSpace }.count)").foregroundStyle(.purple)
                 let candidates = model.objects.filter { $0.applianceHint != nil }.count
                 if candidates > 0 { Text("가전 후보 \(candidates)").foregroundStyle(.teal.opacity(0.7)) }
-                let visibleObjects = showTemporary ? model.objects : model.objects.filter { $0.layer != .temporary }
-                let recesses = visibleObjects.reduce(0) { count, object in
-                    count + (object.cabinet?.parts.filter { $0.kind == .recess && $0.center != nil && $0.normal != nil }.count ?? 0)
-                }
-                if recesses > 0 { Text("열린 칸 \(recesses)").foregroundStyle(.white) }
+                let spaces = model.objects.filter { $0.isSpace && (showTemporary || $0.layer != .temporary) }.count
+                if spaces > 0 { Text("들어간 공간 \(spaces)").foregroundStyle(.white) }
                 Text("임시 \(model.objects(in: .temporary).count)").foregroundStyle(.yellow)
                 Text("확인 \(model.objects(in: .review).count)").foregroundStyle(.orange)
             }
@@ -705,8 +702,9 @@ extension LayeredObject {
         if let h = c.counterHeight { lines.append(String(format: "상판 높이 %.0f cm", h * 100)) }
         for p in c.parts where p.kind == .recess {
             let what = p.depth >= 0.35 ? "파인 곳(열린 칸)" : "들어간 곳"
-            lines.append(String(format: "%@ %.0f×%.0f cm · 깊이 %.0f cm (바닥에서 %.0f cm)", what,
-                                p.width * 100, p.height * 100, p.depth * 100, p.bottomAboveFloor * 100))
+            let hidden = p.depthAtLeast == true ? " 이상(안쪽 물건에 가림)" : ""
+            lines.append(String(format: "%@ %.0f×%.0f cm · 깊이 %.0f cm%@ (바닥에서 %.0f cm)", what,
+                                p.width * 100, p.height * 100, p.depth * 100, hidden, p.bottomAboveFloor * 100))
         }
         if category == "storage" {
             for p in c.parts where p.kind == .otherFront {
@@ -859,12 +857,14 @@ private struct ObjectLayerRow: View {
                     Text(object.layer.title).font(.caption)
                 }
                 .accessibilityLabel("\(object.displayName) 층 바꾸기, 지금 \(object.layer.title)")
-                Menu {
-                    KindChoices(object: object, onKind: onKind)
-                } label: {
-                    Text("종류").font(.caption)
+                if !object.isSpace {
+                    Menu {
+                        KindChoices(object: object, onKind: onKind)
+                    } label: {
+                        Text("종류").font(.caption)
+                    }
+                    .accessibilityLabel("\(object.displayName) 종류 바꾸기")
                 }
-                .accessibilityLabel("\(object.displayName) 종류 바꾸기")
             }
         }
     }

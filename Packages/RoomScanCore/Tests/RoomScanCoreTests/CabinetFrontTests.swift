@@ -61,16 +61,38 @@ struct CabinetFrontTests {
         let out = CabinetFront.split([Self.blob(pts)], points: pts, floorHeight: 0)
         #expect(!out.contains { $0.id == "lidar:1" })
         let storage = out.filter { $0.category == "storage" }
-        #expect(storage.count == 2)
-        let sink = try #require(storage.first { $0.cabinet?.index == 1 })
+        // 싱크대 칸은 실제 모양대로 아래 장(0–90) · 들어간 윗장(155–220, 25cm 뒤로) · 위 틀(220–230)로, 정수기 칸은 위 틀만
+        let sinkPieces = storage.filter { $0.cabinet?.index == 1 }.sorted { ($0.bottomAboveFloor ?? 0) < ($1.bottomAboveFloor ?? 0) }
+        #expect(sinkPieces.count == 3, "\(sinkPieces.map { ($0.bottomAboveFloor ?? -1, $0.topAboveFloor ?? -1) })")
+        let sink = try #require(sinkPieces.first)
+        #expect(sink.id == "cabinet:1-1")
         let info = try #require(sink.cabinet)
         #expect(abs(sink.dimensions.x - 0.74) < 0.06)
+        #expect(abs((sink.topAboveFloor ?? 0) - 0.9) < 0.04)
         #expect(abs((info.counterHeight ?? 0) - 0.9) < 0.04)
         #expect(abs((info.depth ?? 0) - 0.6) < 0.03)
-        let open = info.parts.filter { $0.kind == .recess }.sorted { $0.bottomAboveFloor < $1.bottomAboveFloor }
-        #expect(open.count == 2)
-        #expect(abs(open[0].depth - 0.6) < 0.03 && abs(open[0].height - 0.65) < 0.05)
-        #expect(abs(open[1].depth - 0.25) < 0.03)
+        let upper = try #require(sinkPieces.dropFirst().first)
+        #expect(abs((upper.bottomAboveFloor ?? 0) - 1.55) < 0.04)
+        #expect(abs(upper.dimensions.z - 0.35) < 0.03, "\(upper.dimensions)")
+        // 들어간 윗장 앞면은 장 앞면에서 25cm 뒤
+        let n = SIMD3<Float>(upper.transform.columns.2.x, 0, upper.transform.columns.2.z)
+        let sinkFront = simd_dot(sink.center, n) + sink.dimensions.z / 2
+        let upperFront = simd_dot(upper.center, n) + upper.dimensions.z / 2
+        #expect(abs(sinkFront - upperFront - 0.25) < 0.03)
+        #expect(sinkPieces.last?.displayName.contains("조각") == true)
+
+        // 들어간 공간: 싱크대 위 빈칸(깊이 60) · 들어간 윗장 앞(깊이 25) · 정수기 위 열린 선반(깊이 60)
+        let spaces = out.filter(\.isSpace).sorted { ($0.bottomAboveFloor ?? 0) < ($1.bottomAboveFloor ?? 0) }
+        #expect(spaces.count == 3, "\(spaces.map(\.displayName))")
+        let niche = try #require(spaces.first)
+        #expect(abs(niche.dimensions.z - 0.6) < 0.03 && abs(niche.dimensions.y - 0.65) < 0.05)
+        #expect(abs((niche.bottomAboveFloor ?? 0) - 0.9) < 0.04)
+        #expect(niche.displayName.hasPrefix("들어간 공간"))
+        #expect(spaces.contains { abs($0.dimensions.z - 0.25) < 0.03 && abs(($0.bottomAboveFloor ?? 0) - 1.55) < 0.04 })
+        #expect(spaces.contains { abs($0.dimensions.z - 0.6) < 0.03 && abs(($0.bottomAboveFloor ?? 0) - 1.35) < 0.04 })
+        // 빈 공간 상자는 장 앞면에서 시작해 안쪽으로 들어간다(앞면 = 장 앞면)
+        let nicheFront = simd_dot(niche.center, n) + niche.dimensions.z / 2
+        #expect(abs(nicheFront - sinkFront) < 0.03)
 
         let purifier = try #require(out.first { $0.source == .cabinet && $0.category != "storage" })
         #expect(purifier.applianceHint?.guess == "waterPurifier")
@@ -80,6 +102,7 @@ struct CabinetFrontTests {
         #expect(purifier.displayName.contains("정수기"))
         // 정수기 칸 장 상자는 정수기 위(선반)만
         let shelf = try #require(storage.first { $0.cabinet?.index == 2 })
+        #expect(storage.filter { $0.cabinet?.index == 2 }.count == 1)
         #expect((shelf.bottomAboveFloor ?? 0) >= 1.3, "\(shelf.dimensions) \(shelf.bottomAboveFloor ?? -1) \(storage.map { ($0.cabinet!.index, $0.dimensions.x) })")
 
         let gaps = purifier.cabinet?.gaps ?? []
@@ -153,7 +176,108 @@ struct CabinetFrontTests {
         let m = try #require(r.worldTransform)
         #expect(abs(simd_dot(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z), SIMD3(0, 0, 1)) - 1) < 0.01)
         #expect(lockers.cabinet?.depth.map { abs($0 - 0.42) < 0.03 } == true)
-        #expect(!out.contains { $0.source == .cabinet })
+        // 열린 칸은 '들어간 공간' 물체 하나로도 나온다(새 장 칸·가전 후보는 없음)
+        let made = out.filter { $0.source == .cabinet }
+        #expect(made.count == 1 && made.allSatisfy(\.isSpace))
+        let space = try #require(made.first)
+        #expect(simd_distance(space.dimensions, SIMD3(0.35, 0.35, 0.42)) < 0.05, "\(space.dimensions)")
+        #expect(simd_distance(space.center, SIMD3(1.375, 1.625, -0.21)) < 0.04)
+    }
+
+    /// 위 장 · 들어간 가운데 · 아래 장이 한 틀인 가구(가로 0.8m). RoomPlan은 아래 장(0–0.9m)과 위 장(1.5–2.2m)만
+    /// 수납장 상자로 잡고, 가운데(0.9–1.5m, 깊이 55cm)는 상자가 없다. 가운데 안쪽 벽은 RoomPlan 벽 점(structure).
+    static func upperLower(sides: Bool) -> ([ScanPoint], [LayeredObject]) {
+        var pts: [ScanPoint] = []
+        for x in stride(from: Float(0), through: 0.8, by: 0.01) {
+            for y in stride(from: Float(0.02), through: 2.2, by: 0.01) {
+                let side = sides && (x < 0.03 || x > 0.77)
+                if side { pts.append(ScanPoint(position: SIMD3(x, y, 0), color: Self.teal, label: .unclassified)) }
+                else if y >= 0.9 && y < 1.5 { pts.append(ScanPoint(position: SIMD3(x, y, -0.55), color: Self.back, label: .structure)) }
+                else { pts.append(ScanPoint(position: SIMD3(x, y, 0), color: Self.teal, label: .object)) }
+            }
+        }
+        func box(_ id: String, y: ClosedRange<Float>) -> LayeredObject {
+            var t = matrix_identity_float4x4
+            t.columns.3 = SIMD4(0.4, (y.lowerBound + y.upperBound) / 2, -0.3, 1)
+            return LayeredObject(id: id, source: .roomPlan, category: "storage", layer: .fixed, reason: "RoomPlan",
+                                 transform: t, dimensions: SIMD3(0.8, y.upperBound - y.lowerBound, 0.6),
+                                 bottomAboveFloor: y.lowerBound, topAboveFloor: y.upperBound)
+        }
+        return (pts, [box("roomplan:lower", y: 0...0.9), box("roomplan:upper", y: 1.5...2.2)])
+    }
+
+    @Test("RoomPlan이 위·아래 장만 잡으면 그 사이 들어간 가운데 공간을 따로 만든다", arguments: [true, false])
+    func spaceBetweenUpperAndLower(sides: Bool) throws {
+        let (pts, boxes) = Self.upperLower(sides: sides)
+        let out = CabinetFront.split(boxes, points: pts, floorHeight: 0)
+        // RoomPlan 상자는 그대로
+        for b in boxes { #expect(out.first { $0.id == b.id }?.dimensions == b.dimensions) }
+        let spaces = out.filter(\.isSpace)
+        #expect(spaces.count == 1, "\(spaces.map(\.displayName))")
+        let space = try #require(spaces.first)
+        #expect(abs(space.dimensions.y - 0.6) < 0.04, "\(space.dimensions)")
+        #expect(abs(space.dimensions.z - 0.55) < 0.03)
+        #expect(abs(space.dimensions.x - (sides ? 0.74 : 0.8)) < 0.05)
+        #expect(abs((space.bottomAboveFloor ?? 0) - 0.9) < 0.03)
+        // 아래 장에 상판 높이·장 깊이 근거가 붙는다
+        let lower = try #require(out.first { $0.id == "roomplan:lower" })
+        #expect(abs((lower.cabinet?.counterHeight ?? 0) - 0.9) < 0.03)
+        #expect(lower.cabinet?.depth.map { abs($0 - 0.55) < 0.03 } == true)
+        // 빈 공간은 벽 앞 공간을 막지 않는다
+        #expect(space.layer == .fixed && space.isSpace && !space.isAppliance)
+    }
+
+    @Test("다시 열어도 들어간 공간은 하나씩만, 사용자가 층을 고른 공간은 그대로 남는다")
+    func spacesSurviveReopen() {
+        let (pts, boxes) = Self.upperLower(sides: true)
+        let first = CabinetFront.split(boxes, points: pts, floorHeight: 0)
+        let again = CabinetFront.split(first, points: pts, floorHeight: 0)
+        #expect(again.filter(\.isSpace).count == 1)
+        guard var chosen = first.first(where: { $0.isSpace }) else {
+            Issue.record("공간이 없음")
+            return
+        }
+        chosen.layer = .temporary
+        chosen.decidedBy = .user
+        let saved = first.map { $0.id == chosen.id ? chosen : $0 }
+        let reopened = CabinetFront.split(saved, points: pts, floorHeight: 0, keeping: [chosen.id])
+        #expect(reopened.filter(\.isSpace).count == 1)
+        #expect(reopened.first { $0.id == chosen.id }?.layer == .temporary)
+    }
+
+    @Test("가운데 공간에 물건이 있어도 한 공간으로 재고, 뒤판이 거의 가려지면 '이상'으로 적는다", arguments: [0.3, 0.9])
+    func itemsInMiddleSpace(hidden: Float) throws {
+        var (pts, boxes) = Self.upperLower(sides: true)
+        // 가운데 칸 바닥 쪽에 물건(앞면에서 15cm 안쪽): 가로의 `hidden` 비율, 높이 0.9–1.2
+        let itemEnd = 0.03 + hidden * 0.74
+        for i in pts.indices {
+            let q = pts[i].position
+            if q.y >= 0.9, q.y < 1.2, q.x >= 0.03, q.x < itemEnd, q.z < -0.5 {
+                pts[i].position.z = -0.15
+                pts[i].label = .unclassified
+            }
+        }
+        // 뒤판이 거의 가려지면 위쪽 뒤판도 물건 앞면으로
+        if hidden > 0.5 {
+            for i in pts.indices where pts[i].position.y >= 1.2 && pts[i].position.y < 1.5 && pts[i].position.z < -0.5
+                && pts[i].position.x < 0.6 {
+                pts[i].position.z = -0.2
+                pts[i].label = .unclassified
+            }
+        }
+        let out = CabinetFront.split(boxes, points: pts, floorHeight: 0)
+        let spaces = out.filter(\.isSpace)
+        #expect(spaces.count == 1, "\(spaces.map { ($0.displayName, $0.dimensions.z) })")
+        let space = try #require(spaces.first)
+        #expect(abs(space.dimensions.x - 0.74) < 0.05 && abs(space.dimensions.y - 0.6) < 0.04, "\(space.dimensions)")
+        let part = try #require(space.cabinet?.parts.first)
+        if hidden < 0.5 {
+            #expect(abs(space.dimensions.z - 0.55) < 0.03)
+            #expect(part.depthAtLeast != true)
+        } else {
+            #expect(part.depthAtLeast == true, "\(space.dimensions.z)")
+            #expect(space.dimensions.z < 0.55)
+        }
     }
 
     @Test("칸 안 물건이 뒤판 절반을 가려도 입구를 나누지 않고 관측한 안쪽 깊이를 잰다")
@@ -243,7 +367,11 @@ struct CabinetFrontTests {
         let objects = CabinetFront.split([Self.blob(pts)], points: pts, floorHeight: 0)
         let s = HouseTwinSidecar.make(scan: .init(id: UUID(), createdAt: Date(timeIntervalSince1970: 1_765_000_000), appVersion: "t"), objects: objects,
                                       walls: [], floorHeight: 0, levels: nil, alignment: nil, hasPoints: true)
-        #expect(s.cabinets.filter { $0.kind == "storage" }.count == 2)
+        // 장 조각 4개(싱크대 칸 아래 장·들어간 윗장·위 틀, 정수기 칸 위 틀)와 들어간 공간 3개
+        #expect(s.cabinets.filter { $0.kind == "storage" }.count == 4)
+        let spaces = s.cabinets.filter { $0.kind == "recessSpace" }
+        #expect(spaces.count == 3 && spaces.allSatisfy { $0.depthKnown && $0.scannedMM.d != nil })
+        #expect(!s.unknowns.contains { u in u.kind == .cabinetDepth && spaces.contains { $0.id == u.target } })
         let cand = try #require(s.cabinets.first { $0.kind == "applianceCandidate" })
         #expect(cand.guess == "waterPurifier" && !cand.depthKnown && cand.scannedMM.d == nil)
         #expect(s.unknowns.contains { $0.kind == .applianceCandidate && $0.target == cand.id })

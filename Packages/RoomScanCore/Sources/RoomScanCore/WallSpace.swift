@@ -112,7 +112,7 @@ nonisolated public enum WallSpace {
         var blocks: [Block] = []
         let depth = query.depth
 
-        for o in objects {
+        for o in objects where !o.isSpace {
             switch o.layer {
             case .temporary: continue
             case .review where !query.reviewBlocks: continue
