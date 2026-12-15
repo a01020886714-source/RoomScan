@@ -332,19 +332,13 @@ nonisolated public enum CabinetFront {
             // 이미 다른 장 줄에서 찾은 공간과 겹치면 빼고 더한다
             spaces += found.filter { f in !spaces.contains { simd_distance($0.center, f.center) < 0.1 } }
         }
-        // 바닥에 선 아래 장과 그 위에 떠 있는 위 장(RoomPlan 상자 둘) 사이 띠를 월드 좌표로 직접 잰다.
-        // 위 장이 아래 장보다 뒤로 들어가 있어도(부엌 상부장) 잡는다(실측 328106A0: 장 앞면 격자로는 위 테두리가 앞면이 아니라 빠짐)
+        // 바닥에 선 수납장 줄의 상판 위 띠(부엌 상판 ~ 윗장 밑)와 높이 선 장 가운데 열린 단을 월드 좌표에서 점으로 직접 잰다.
+        // 위 끝·가로는 RoomPlan 윗장 상자가 아니라 점으로 찾는다: 윗장이 빠지거나 아랫장과 한 상자로 잡히거나 아랫장이 여러 상자로
+        // 나뉘어도 같은 띠가 나오게(실측 26건에 상자를 밀기·넓히기·합치기·나누기·빼기 해 본 결과)
         // 오븐·식기세척기처럼 RoomPlan이 가전으로 잡은 자리는 빈 공간이 아니다(실측 601DC896: 붙박이 오븐 앞이 깊게 잡힘)
         let filled = roomPlan.filter { !["storage", "stove", "sink", "table", "chair", "sofa", "bed"].contains($0.category) }
-        let pairs = stackedPairs(roomPlan)
-        let tall = seeds.filter { s in
-            guard let b = s.bottomAboveFloor, let t = s.topAboveFloor else { return false }
-            return t - b >= 1.4 && !pairs.contains { $0.0.id == s.id }
-        }
-        let jobs: [(LayeredObject, LayeredObject?)] = pairs.map { ($0.0, Optional($0.1)) } + tall.map { ($0, nil) }
-        for (lower, upper) in jobs {
-            guard let found = stackedSpace(lower: lower, upper: upper, points: points, floor: floor, options: o) else { continue }
-            let (part, space) = found
+        let found = storageRows(seeds).flatMap { bandSpaces($0, points: points, floor: floor, options: o) }
+        for (lower, part, space) in found {
             // 코너(ㄱ자 부엌)에서 다른 위 장과 짝지어 이미 잰 띠와 많이 겹치면(작은 쪽 부피의 30% 넘게) 큰 쪽만 남긴다
             if let other = spaces.first(where: { $0.id.contains("~") && max(volumeShare(space, in: $0), volumeShare($0, in: space)) > 0.3 }) {
                 guard space.dimensions.x * space.dimensions.y > other.dimensions.x * other.dimensions.y else { continue }
@@ -425,68 +419,126 @@ nonisolated public enum CabinetFront {
         return out
     }
 
-    /// 아래 장 윗면 ~ 위 장 밑면 사이 띠를 아래 장 앞면 기준으로 잰다.
-    /// 앞은 아래 장의 두 긴 면 중 바깥에 점이 적은 쪽(뒤는 벽). 2cm 칸마다 가장 앞 점이 앞면에서 8cm 넘게 들어갔으면 빈 칸.
-    /// 빈 칸이 30% 넘는 줄·세로줄만 남기고(상판 위 물건·옆 장 빼기), 깊이는 넓게 보인 가장 깊은 면(벽·뒤판).
-    /// `upper`가 없으면 바닥부터 높이 선 장 하나(진열장) 안의 가로 띠(열린 단)를 찾는다: 바닥 30cm 위 ~ 꼭대기 10cm 아래에서
-    /// 빈 줄 묶음을 찾되, 그 위아래 10cm는 닫혀 있어야 한다(위아래 앞면 사이에 낀 단).
-    static func stackedSpace(lower: LayeredObject, upper: LayeredObject?, points: [ScanPoint], floor: Float,
-                             options o: Options) -> (CabinetPart, LayeredObject)? {
-        guard let lb = lower.bottomAboveFloor, let ltop = lower.topAboveFloor else { return nil }
-        let lt = upper == nil ? lb + 0.3 : ltop
-        guard let ub = upper == nil ? ltop - 0.1 : upper?.bottomAboveFloor, ub - lt >= 0.15 else { return nil }
-        let t0 = simd_normalize(SIMD3<Float>(lower.transform.columns.0.x, 0, lower.transform.columns.0.z))
-        var n = simd_normalize(SIMD3<Float>(lower.transform.columns.2.x, 0, lower.transform.columns.2.z))
-        let lu = extent(lower, along: t0), uu = upper.map { extent($0, along: t0) } ?? lu
-        let u = Swift.max(lu.lowerBound, uu.lowerBound)...Swift.min(lu.upperBound, uu.upperBound)
-        let ln = extent(lower, along: n)
-        // 앞 고르기: 뒤는 벽에 붙어 있다. 두 긴 면 바로 바깥(15cm 안)·장 위 띠 높이의 벽 점(structure)이 많은 쪽이 뒤.
-        // 벽 점이 양쪽 다 없으면(아일랜드) 방 가운데 쪽이 앞
-        var plus = 0, minus = 0
-        for p in points where p.label == .structure {
-            let h = p.position.y - floor
-            guard h > 0.2, h < ub + 0.3, u.contains(simd_dot(p.position, t0)) else { continue }
-            let w = simd_dot(p.position, n)
-            if w > ln.upperBound - 0.05, w < ln.upperBound + 0.15 { plus += 1 }
-            else if w < ln.lowerBound + 0.05, w > ln.lowerBound - 0.15 { minus += 1 }
+    /// 바닥에 선 수납장을 같은 줄끼리 묶는다: 같은 방향(8° 안), 앞면이나 뒷면이 6cm 안에서 같은 면, 가로로 10cm 안에 이어짐.
+    /// 높이 1.4m 넘는 장(진열장·키큰장)과 낮은 장은 따로 묶는다. RoomPlan이 한 줄 장을 여러 상자로 나눠 잡아도 한 번에 재기 위함.
+    static func storageRows(_ boxes: [LayeredObject]) -> [[LayeredObject]] {
+        func axes(_ b: LayeredObject) -> (SIMD3<Float>, SIMD3<Float>)? {
+            let tx = SIMD3<Float>(b.transform.columns.0.x, 0, b.transform.columns.0.z)
+            let tz = SIMD3<Float>(b.transform.columns.2.x, 0, b.transform.columns.2.z)
+            guard simd_length(tx) > 0.5, simd_length(tz) > 0.5 else { return nil }
+            return (simd_normalize(tx), simd_normalize(tz))
         }
-        if plus == minus {
-            let mid = points.reduce(SIMD3<Float>.zero) { $0 + $1.position } / Float(Swift.max(points.count, 1))
-            if simd_dot(mid - lower.center, n) < 0 { n = -n }
-        } else if plus > minus { n = -n }
-        let boxFront = n == simd_normalize(SIMD3<Float>(lower.transform.columns.2.x, 0, lower.transform.columns.2.z))
-            ? ln.upperBound : -ln.lowerBound
-        // 실제 아래 장 앞면: 상자 앞면 ±15cm 안, 높이 20–80cm 점의 1cm 구간 최빈(RoomPlan 상자는 몇 cm 틀릴 수 있다)
-        var hist = [Int](repeating: 0, count: 31)
-        for p in points where p.label != .structure {
-            let h = p.position.y - floor
-            guard h > 0.2, h < 0.8, u.contains(simd_dot(p.position, t0)) else { continue }
-            let d = simd_dot(p.position, n) - boxFront
-            guard d > -0.15, d < 0.15 else { continue }
-            hist[Swift.min(30, Int((d + 0.15) / 0.01))] += 1
+        func tall(_ b: LayeredObject) -> Bool { (b.topAboveFloor ?? 0) - (b.bottomAboveFloor ?? 0) >= 1.4 }
+        var groups: [[LayeredObject]] = []
+        for b in boxes.sorted(by: { $0.dimensions.x > $1.dimensions.x }) {
+            guard let (_, nb) = axes(b) else { continue }
+            let gi = groups.firstIndex { g in
+                guard let first = g.first, tall(first) == tall(b), let (ta, na) = axes(first), abs(simd_dot(na, nb)) > 0.99 else { return false }
+                let ea = extent(first, along: na), eb = extent(b, along: na)
+                guard abs(ea.lowerBound - eb.lowerBound) < 0.06 || abs(ea.upperBound - eb.upperBound) < 0.06 else { return false }
+                let ub = extent(b, along: ta)
+                return g.contains { m in
+                    let um = extent(m, along: ta)
+                    return ub.lowerBound <= um.upperBound + 0.1 && ub.upperBound >= um.lowerBound - 0.1
+                }
+            }
+            if let gi { groups[gi].append(b) } else { groups.append([b]) }
         }
-        let peak = hist.indices.max { hist[$0] < hist[$1] } ?? 15
-        let front = hist[peak] >= 30 ? boxFront - 0.15 + (Float(peak) + 0.5) * 0.01 : boxFront
+        return groups
+    }
+
+    /// 수납장 줄 앞면에서 들어간 가로 띠를 점으로 잰다(RoomPlan 위 장 상자는 쓰지 않는다).
+    /// - 낮은 장 줄: 상판 위 띠(부엌 상판 ~ 윗장 밑). 위 끝은 위가 다시 막히는 곳(같은 면의 윗장 앞면, 또는 뒤로 들어간 윗장 앞면).
+    ///   위가 막히지 않은 곳(창문·빈 벽 앞 상판 위)은 장 안 공간이 아니므로 뺀다.
+    /// - 높이 선 장: 장 가운데 열린 단(진열장). 위아래가 닫힌 앞면(유리문 포함)이어야 한다.
+    /// 앞은 두 긴 면 중 바깥에 벽 점이 적은 쪽. 2cm 칸마다 가장 앞 점이 앞면에서 8cm 넘게 들어갔으면 빈 칸.
+    /// 띠: 절반 넘게 빈 줄 묶음에서 시작해, 25% 넘게 비고 안쪽 깊이(줄의 90번째 값)가 12cm 안으로 같은 줄까지 넓힌다.
+    static func bandSpaces(_ group: [LayeredObject], points: [ScanPoint], floor: Float,
+                           options o: Options) -> [(LayeredObject, CabinetPart, LayeredObject)] {
+        guard let main = group.max(by: { $0.dimensions.x < $1.dimensions.x }),
+              let lb = group.compactMap(\.bottomAboveFloor).min(), let ltop = main.topAboveFloor else { return [] }
+        let tall = ltop - lb >= 1.4
+        let from = lb + 0.3, to = tall ? ltop + 0.02 : ltop + 1.2
+        let t0 = simd_normalize(SIMD3<Float>(main.transform.columns.0.x, 0, main.transform.columns.0.z))
+        let n0 = simd_normalize(SIMD3<Float>(main.transform.columns.2.x, 0, main.transform.columns.2.z))
+        var n = n0
+        let us = group.map { extent($0, along: t0) }, ns = group.map { extent($0, along: n0) }
+        let u = us.map(\.lowerBound).min()!...us.map(\.upperBound).max()!
+        let ln = ns.map(\.lowerBound).min()!...ns.map(\.upperBound).max()!
+        /// 면 `face`(n 방향 좌표) ±15cm 안, 높이 20–80cm 점(구조 점 빼고)의 1cm 구간 최빈: (가장 많은 구간 점 수, 그 면 좌표)
+        func faceAt(_ dir: SIMD3<Float>, _ face: Float) -> (Int, Float) {
+            var hist = [Int](repeating: 0, count: 31)
+            for p in points where p.label != .structure {
+                let h = p.position.y - floor
+                guard h > 0.2, h < 0.8, u.contains(simd_dot(p.position, t0)) else { continue }
+                let d = simd_dot(p.position, dir) - face
+                guard d > -0.15, d < 0.15 else { continue }
+                hist[Swift.min(30, Int((d + 0.15) / 0.01))] += 1
+            }
+            let peak = hist.indices.max { hist[$0] < hist[$1] } ?? 15
+            return (hist[peak], face - 0.15 + (Float(peak) + 0.5) * 0.01)
+        }
+        // 앞 고르기: 문짝 면이 보이는 쪽(장 몸통 높이에서 한 면에 점이 1.5배 넘게 많은 쪽)이 앞.
+        // 애매하면 벽 점: 두 긴 면 바로 바깥(15cm 안)의 벽 점(structure)이 많은 쪽이 뒤. 그것도 없으면(아일랜드) 방 가운데 쪽이 앞
+        let plusFace = faceAt(n0, ln.upperBound), minusFace = faceAt(-n0, -ln.lowerBound)
+        if Swift.max(plusFace.0, minusFace.0) >= 30, plusFace.0 * 2 >= minusFace.0 * 3 || minusFace.0 * 2 >= plusFace.0 * 3 {
+            if minusFace.0 > plusFace.0 { n = -n0 }
+        } else {
+            var plus = 0, minus = 0
+            for p in points where p.label == .structure {
+                let h = p.position.y - floor
+                guard h > 0.2, h < to, u.contains(simd_dot(p.position, t0)) else { continue }
+                let w = simd_dot(p.position, n0)
+                if w > ln.upperBound - 0.05, w < ln.upperBound + 0.15 { plus += 1 }
+                else if w < ln.lowerBound + 0.05, w > ln.lowerBound - 0.15 { minus += 1 }
+            }
+            if plus == minus {
+                let mid = points.reduce(SIMD3<Float>.zero) { $0 + $1.position } / Float(Swift.max(points.count, 1))
+                if simd_dot(mid - main.center, n0) < 0 { n = -n0 }
+            } else if plus > minus { n = -n0 }
+        }
+        // 실제 앞면: 상자 앞면 ±15cm 안 점이 가장 많이 모인 1cm 면(RoomPlan 상자는 몇 cm 틀릴 수 있다)
+        let boxFront = n == n0 ? ln.upperBound : -ln.lowerBound
+        let (peakCount, peakFace) = n == n0 ? plusFace : minusFace
+        var front = peakCount >= 30 ? peakFace : boxFront
+        // 방향 다시 맞추기: RoomPlan 상자가 1–3° 돌아가 있으면 2m 넘는 줄 끝에서 앞면이 5–10cm 어긋나 띠·윗장 면이 흐려진다.
+        // 몸통 높이 문짝 면(앞면 ±6cm) 점들의 수평 주축으로 방향을 잡는다(6° 안일 때만)
+        do {
+            var face: [SIMD2<Float>] = []
+            for p in points where p.label != .structure {
+                let h = p.position.y - floor
+                guard h > 0.2, h < 0.8, u.contains(simd_dot(p.position, t0)), abs(simd_dot(p.position, n) - front) < 0.06 else { continue }
+                face.append(SIMD2(p.position.x, p.position.z))
+            }
+            if face.count >= 100 {
+                let m = face.reduce(SIMD2<Float>.zero, +) / Float(face.count)
+                var sxx: Float = 0, sxz: Float = 0, szz: Float = 0
+                for f in face { let d = f - m; sxx += d.x * d.x; sxz += d.x * d.y; szz += d.y * d.y }
+                let angle = 0.5 * atan2(2 * sxz, sxx - szz)
+                var nn = SIMD3<Float>(-sin(angle), 0, cos(angle))
+                if simd_dot(nn, n) < 0 { nn = -nn }
+                if simd_dot(nn, n) > cos(6 * Float.pi / 180) {
+                    n = nn
+                    let refit = faceAt(n, simd_dot(SIMD3(m.x, 0, m.y), n))
+                    if refit.0 >= 30 { front = refit.1 }
+                }
+            }
+        }
         let t = SIMD3<Float>(n.z, 0, -n.x)
-        let depthMax = lower.dimensions.z + 0.15
+        let depthMax = (ln.upperBound - ln.lowerBound) + 0.15
         let cell = o.cell
-        // t가 t0와 반대일 수 있어 가로는 t 기준으로 다시
         let ua = simd_dot(t0, t) > 0 ? u : (-u.upperBound)...(-u.lowerBound)
-        // RoomPlan 위 장 밑면이 실제보다 조금 낮게 잡히곤 해 8cm 위까지 본다(빈 줄만 남으므로 장 안으로 넘지 않는다)
-        // (위 장 앞면이 아래 장 앞면과 같은 면일 때만. 위 장이 뒤로 들어가 있으면 그 밑면 아래가 곧 빈 띠의 끝)
-        let upperFront = upper.map { simd_dot($0.center, n) + $0.dimensions.z / 2 }
-        let top0 = upperFront.map { abs($0 - front) < 0.08 } == true ? ub + 0.08 : ub
-        let cols = Int((ua.upperBound - ua.lowerBound) / cell), rows = Int((top0 - lt) / cell)
-        guard cols >= Int(0.15 / cell), rows >= Int(0.15 / cell) else { return nil }
+        let cols = Int((ua.upperBound - ua.lowerBound) / cell), rows = Int((to - from) / cell)
+        guard cols >= Int(0.15 / cell), rows >= Int(0.3 / cell) else { return [] }
         var cellDepth = [Float](repeating: .infinity, count: cols * rows)
         for p in points {
             let h = p.position.y - floor
-            guard h >= lt, h < top0 else { continue }
+            guard h >= from, h < to else { continue }
             let uu = simd_dot(p.position, t)
             guard uu >= ua.lowerBound, uu < ua.upperBound else { continue }
             let w = front - simd_dot(p.position, n)
             guard w >= -0.05, w <= depthMax else { continue }
-            let c = Swift.min(cols - 1, Int((uu - ua.lowerBound) / cell)), r = Swift.min(rows - 1, Int((h - lt) / cell))
+            let c = Swift.min(cols - 1, Int((uu - ua.lowerBound) / cell)), r = Swift.min(rows - 1, Int((h - from) / cell))
             cellDepth[r * cols + c] = Swift.min(cellDepth[r * cols + c], Swift.max(w, 0))
         }
         func share(_ ks: [Int]) -> Float {
@@ -494,75 +546,172 @@ nonisolated public enum CabinetFront {
             guard !filled.isEmpty else { return 0 }
             return Float(filled.filter { cellDepth[$0] >= o.recessMin }.count) / Float(filled.count)
         }
-        func longest(_ ok: [Bool]) -> ClosedRange<Int>? {
-            var best: ClosedRange<Int>?, start: Int?
-            for (i, v) in (ok + [false]).enumerated() {
-                if v { start = start ?? i } else if let s = start {
-                    if best == nil || i - 1 - s > best!.count - 1 { best = s...(i - 1) }
-                    start = nil
+        /// 줄의 안쪽 깊이: 90번째 값(상판 위 물건이 앞을 가려도 뒤 벽이 조금만 보이면 벽 깊이)
+        func deep(_ ks: [Int]) -> Float? {
+            let v = ks.map { cellDepth[$0] }.filter(\.isFinite).sorted()
+            return v.count >= Swift.max(3, cols / 5) ? v[v.count * 9 / 10] : nil
+        }
+        /// 참인 칸 묶음(사이 거짓 `gap`칸 이하는 잇는다)
+        func runs(_ ok: [Bool], gap: Int = 0) -> [ClosedRange<Int>] {
+            var out: [ClosedRange<Int>] = []
+            var start = -1, last = -1
+            for (i, v) in ok.enumerated() where v {
+                if start >= 0, i - last - 1 <= gap { last = i; continue }
+                if start >= 0 { out.append(start...last) }
+                start = i
+                last = i
+            }
+            if start >= 0 { out.append(start...last) }
+            return out
+        }
+        let edge = Int(0.1 / cell)
+        // 위를 막은 것: 낮은 장 줄은 30cm 넘게 이어져야 윗장이다(아일랜드 위 물건 밑 틈 빼기). 높이 선 장은 10cm(단 위 문·판)
+        let lid = tall ? edge : Int(0.3 / cell)
+        let rowShare = (0..<rows).map { r in share((0..<cols).map { r * cols + $0 }) }
+        /// 줄의 가장 깊은 면: 빈 칸(8cm 넘게 들어간 칸) 깊이의 90번째 값(물건이 앞을 가려도 뒤 벽이 조금 보이면 벽)
+        let rowFar = (0..<rows).map { r -> Float? in
+            let v = (0..<cols).map { cellDepth[r * cols + $0] }.filter { $0.isFinite && $0 >= o.recessMin }.sorted()
+            return v.count >= 3 ? v[v.count * 9 / 10] : nil
+        }
+        /// 줄에 평평한 앞면이 있으면 그 깊이: 칸 30% 넘게가 4cm 안에 모인 깊이(뒤로 들어간 윗장 앞면). 물건은 흩어져 있어 안 잡힌다
+        let rowPlane = (0..<rows).map { r -> Float? in
+            let v = (0..<cols).map { cellDepth[r * cols + $0] }.filter(\.isFinite).sorted()
+            guard v.count >= 5 else { return nil }
+            var best = 0, at = 0, j = 0
+            for i in v.indices {
+                while v[i] - v[j] > 0.04 { j += 1 }
+                if i - j + 1 > best { best = i - j + 1; at = j }
+            }
+            guard best * 10 >= v.count * 3 else { return nil }
+            return ApplianceFront.median(Array(v[at..<(at + best)]))
+        }
+        /// 띠 깊이 `ref`보다 12cm 넘게 얕은 앞면이 있는 줄(뒤로 들어간 윗장): 평평한 면이 있거나, 가장 깊은 면까지 얕아짐
+        func setback(_ r: Int, _ ref: Float) -> Bool {
+            rowPlane[r].map { $0 >= o.recessMin && $0 <= ref - 0.12 } ?? false || (rowFar[r].map { $0 <= ref - 0.12 } ?? false)
+        }
+        // 절반 넘게 빈 줄 묶음을, 위로 가며 띠보다 12cm 넘게 얕은 앞면이 시작해 20cm 동안 대부분(60%) 이어지는 곳에서 다시 나눈다
+        // (띠 위 뒤로 들어간 윗장 앞면도 '빈 줄'이라서. 상판 위 물건은 낮고 흩어져 있어 끊지 않는다)
+        var cores: [ClosedRange<Int>] = []
+        for run in runs(rowShare.map { $0 >= 0.5 }) {
+            var start = run.lowerBound
+            let span = Int(0.2 / cell)
+            for r in run where r > start + 2 {
+                let ref = ApplianceFront.median((Swift.max(start, r - 8)..<r).compactMap { rowFar[$0] })
+                let next = r..<Swift.min(rows, r + span)
+                if setback(r, ref), next.filter({ setback($0, ref) }).count * 10 >= next.count * 6 {
+                    cores.append(start...(r - 1))
+                    start = r
                 }
             }
-            return best
+            cores.append(start...run.upperBound)
         }
-        let rowShare = (0..<rows).map { r in share((0..<cols).map { r * cols + $0 }) }
-        // 높이 선 장 하나는 유리문 너머도 30%쯤 비어 보여서(실측 601DC896), 절반 넘게 빈 줄에서 시작해 25% 넘는 줄까지만 넓힌다
-        let picked: ClosedRange<Int>?
-        if upper == nil, let core = longest(rowShare.map { $0 >= 0.5 }) {
+        var found: [(ClosedRange<Int>, Float)] = []
+        for core in cores.sorted(by: { $0.count > $1.count }) {
+            guard !found.contains(where: { $0.0.overlaps(core) }) else { continue }
+            let q = ApplianceFront.median(core.compactMap { rowFar[$0] })
+            func same(_ r: Int) -> Bool { rowShare[r] >= 0.25 && rowFar[r] != nil && !setback(r, q) }
             var a = core.lowerBound, b = core.upperBound
-            while a > 0, rowShare[a - 1] >= 0.25 { a -= 1 }
-            while b < rows - 1, rowShare[b + 1] >= 0.25 { b += 1 }
-            picked = a...b
-        } else {
-            picked = upper == nil ? nil : longest(rowShare.map { $0 >= 0.3 })
+            while a > 0, same(a - 1) { a -= 1 }
+            while b < rows - 1, same(b + 1) { b += 1 }
+            guard !found.contains(where: { $0.0.overlaps(a...b) }) else { continue }
+            // 높이 80cm까지(상판~윗장). 높이 선 장에서 50cm 넘는 띠는 75% 넘게 트인 것만(위·아래 장이 한 상자로 잡힌 부엌 띠).
+            // 유리문 칸은 절반쯤만 트여 보여 빠진다
+            guard a - edge >= 0, b + lid < rows, Float(b - a + 1) * cell <= 0.8, Float(b - a + 1) * cell >= o.minSpace else { continue }
+            if tall, Float(b - a + 1) * cell > 0.5, (a...b).map({ rowShare[$0] }).reduce(0, +) / Float(b - a + 1) < 0.75 { continue }
+            // 낮은 장 줄은 상판 바로 위 띠만(상판 10cm 아래~15cm 위에서 시작). 장 몸통 안 칸은 장 앞면 칸 나누기가 맡는다
+            if !tall { guard abs(from + Float(a) * cell - ltop - 0.025) <= 0.125 else { continue } }
+            // 위아래가 다시 막혀야 한다: 빈 칸이 띠의 절반 미만(앞면·유리문)이거나, 띠보다 12cm 넘게 얕은 평평한 앞면(뒤로 들어간 윗장)
+            let bs = (a...b).map { rowShare[$0] }.reduce(0, +) / Float(b - a + 1)
+            func shut(_ r: Int) -> Bool { rowShare[r] < 0.5 * bs }
+            func closed(_ r: Int) -> Bool { shut(r) || setback(r, q) }
+            guard (a - edge..<a).filter(closed).count * 10 >= edge * 6 else { continue }
+            // 띠 아래 장 몸통(띠 10cm 아래부터 30cm)은 절반 넘게 닫혀 있어야 한다. 몸통까지 트여 보이면 앞면을 잘못 잡은 것
+            // (실측 C360B6A7 진열장: 문 앞면 대신 43cm 앞을 앞면으로 잡아 장 전체가 빈 것처럼 보임)
+            let body = Swift.max(0, a - edge - lid)..<(a - edge)
+            // (높이 선 장은 35% 미만: 유리문 칸은 아래 열린 단까지 몸통으로 보여 빠진다)
+            guard body.isEmpty || body.map({ rowShare[$0] }).reduce(0, +) / Float(body.count) < (tall ? 0.35 : 0.5) else { continue }
+            if !tall, Float(b - a + 1) * cell < 0.3 {
+                // 낮은 띠(30cm 미만, 진열장 단): 바로 위 10cm가 같은 면(단 위 판·문틀, 40% 넘게)으로 막히고, 그 위 30cm에 띠보다 깊이 트인 곳이 없어야
+                // 한다(유리문 너머 선반은 띠만큼 얕다). 아일랜드 위 물건 밑 틈은 위가 같은 면이 아니어서 빠진다
+                guard (b + 1...b + edge).filter(shut).count * 10 >= edge * 4,
+                      (b + 1...b + lid).filter({ shut($0) || (rowFar[$0].map { $0 <= q + 0.05 } ?? false) }).count * 10 >= lid * 6
+                else { continue }
+            } else {
+                guard (b + 1...b + lid).filter(closed).count * 10 >= lid * 6 else { continue }
+            }
+            found.append((a...b, q))
         }
-        guard let rr = picked else { return nil }
-        if upper == nil {
-            // 높이 선 장 하나: 띠 위아래 10cm가 닫힌 앞면이어야 한다(유리문·책장처럼 위아래로 이어 트인 곳은 빼기)
-            let edge = Int(0.1 / cell)
-            guard rr.lowerBound >= edge, rr.upperBound + edge < rows, Float(rr.count) * cell <= 0.6 else { return nil }
-            let band = rr.map { rowShare[$0] }.reduce(0, +) / Float(rr.count)
-            let around = (Array(rowShare[(rr.lowerBound - edge)..<rr.lowerBound]) + Array(rowShare[(rr.upperBound + 1)...(rr.upperBound + edge)]))
-            guard around.reduce(0, +) / Float(around.count) < 0.5 * band else { return nil }
+        // 높이 선 장은 가장 트인 단 하나만(유리문 너머·장 꼭대기 틈 빼기: 유리 칸은 30–60%만 빈 칸으로 보인다)
+        func openness(_ r: ClosedRange<Int>) -> Float { r.map { rowShare[$0] }.reduce(0, +) / Float(r.count) }
+        if tall, let top = found.max(by: { openness($0.0) < openness($1.0) }) { found = [top] }
+        var bands: [(ClosedRange<Int>, ClosedRange<Int>, Float)] = []
+        for (rr, q) in found.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+            // 세로줄: 띠가 비었고(30% 넘게) 위가 막힌 줄. 위가 트였거나 점이 없는 줄(윗장 없는 곳·창문)에서 끊는다
+            // (물건이 막은 10cm 이하는 잇는다). 위가 막힘: 위 칸 절반 넘게 닫혔거나, 열린 칸이 띠보다 12cm 넘게 얕음
+            let above = (rr.upperBound + 1)...(rr.upperBound + lid)
+            let closedAbove = (0..<cols).map { c -> Bool in
+                let v = above.map { cellDepth[$0 * cols + c] }.filter(\.isFinite)
+                guard v.count >= 3 else { return false }
+                let opened = v.filter { $0 >= o.recessMin }
+                return opened.count * 2 < v.count || ApplianceFront.median(opened) <= q - 0.12
+            }
+            let open = (0..<cols).map { c in closedAbove[c] && share(rr.map { $0 * cols + c }) >= 0.3 }
+            let segs = runs(closedAbove, gap: 5).compactMap { seg -> ClosedRange<Int>? in
+                let oc = seg.filter { open[$0] }
+                guard let c0 = oc.first, let c1 = oc.last else { return nil }
+                return c0...c1
+            }
+            guard let cr = segs.max(by: { $0.filter { open[$0] }.count < $1.filter { open[$0] }.count }) else { continue }
+            bands.append((rr, cr, q))
         }
-        // 가로: 빈 세로줄 처음~끝(사이 물건이 막은 줄도 같은 공간). 전체가 35% 넘게 비어야 한다
-        let openCols = (0..<cols).filter { c in share(rr.map { $0 * cols + c }) >= 0.3 }
-        guard let c0 = openCols.first, let c1 = openCols.last else { return nil }
-        let cr = c0...c1
-        let ks = rr.flatMap { r in cr.map { r * cols + $0 } }
-        guard Float(rr.count) * cell >= o.minSpace, Float(cr.count) * cell >= o.minSpace, share(ks) >= 0.35 else { return nil }
-        let depths = ks.map { cellDepth[$0] }.filter(\.isFinite).sorted(by: >)
-        guard depths.count >= 20 else { return nil }
-        // 넓게 보인 가장 깊은 면(4cm 띠가 보인 칸의 15% 이상). 없으면 상위 25% 값, 깊이는 그 이상
-        var depth: Float = depths[depths.count / 4]
-        var atLeast = true
-        var end = 0
-        for start in depths.indices {
-            while end < depths.count, depths[start] - depths[end] <= 0.04 { end += 1 }
-            guard end - start >= Swift.max(6, depths.count * 15 / 100) else { continue }
-            depth = ApplianceFront.median(Array(depths[start..<end]))
-            atLeast = start >= Swift.max(3, depths.count / 20) && depths[0] - depths[start] > 0.08
-            break
+        var out: [(LayeredObject, CabinetPart, LayeredObject)] = []
+        for (k, (rr, cr, _)) in bands.enumerated() {
+            let ks = rr.flatMap { r in cr.map { r * cols + $0 } }
+            guard Float(rr.count) * cell >= o.minSpace, Float(cr.count) * cell >= o.minSpace, share(ks) >= 0.35 else { continue }
+            let depths = ks.map { cellDepth[$0] }.filter(\.isFinite).sorted(by: >)
+            guard !depths.isEmpty else { continue }
+            // 깊이: 칸 15% 이상이 4cm 안에 모인 가장 깊은 면(벽·뒤판). 그런 면이 앞쪽에서야 나오면 뒤판이 물건에 가린 것
+            var depth = depths[depths.count / 4]
+            var atLeast = true
+            var end = 0
+            for start in depths.indices {
+                while end < depths.count, depths[start] - depths[end] <= 0.04 { end += 1 }
+                guard end - start >= Swift.max(6, depths.count * 15 / 100) else { continue }
+                depth = ApplianceFront.median(Array(depths[start..<end]))
+                atLeast = start >= Swift.max(3, depths.count / 20) && depths[0] - depths[start] > 0.08
+                break
+            }
+            guard depth >= o.recessMin else { continue }
+            let left = ua.lowerBound + Float(cr.lowerBound) * cell, right = ua.lowerBound + Float(cr.upperBound + 1) * cell
+            let bottom = from + Float(rr.lowerBound) * cell, top = from + Float(rr.upperBound + 1) * cell
+            var c = t * ((left + right) / 2) + n * (front - depth / 2)
+            c.y = floor + (bottom + top) / 2
+            // 띠 가운데가 놓인 상자에 근거를 붙인다
+            let mid = (left + right) / 2
+            let owner = group.min { a, b in
+                func off(_ g: LayeredObject) -> Float {
+                    let e = extent(g, along: t)
+                    return e.contains(mid) ? 0 : Swift.min(abs(e.lowerBound - mid), abs(e.upperBound - mid))
+                }
+                return off(a) < off(b)
+            } ?? main
+            let ownerU = simd_dot(owner.center, t)
+            var part = CabinetPart(kind: .recess, left: left - ownerU, right: right - ownerU, bottomAboveFloor: bottom,
+                                   topAboveFloor: top, depth: depth, center: c, normal: n)
+            if atLeast { part.depthAtLeast = true }
+            guard let tf = part.worldTransform else { continue }
+            var space = LayeredObject(
+                id: "space:\(owner.id)~band\(k == 0 ? "" : String(k + 1))", source: .cabinet,
+                category: LayeredObject.spaceCategory, layer: .fixed,
+                reason: String(format: "%@ 앞면보다 %.0fcm%@ 들어간 빈 공간(RoomPlan 결과에는 없음)",
+                               tall ? "장 가운데 열린 단, 장" : "아래 장 상판 위 ~ 위 장 밑, 아래 장", depth * 100, atLeast ? " 이상" : ""),
+                transform: tf, dimensions: SIMD3(right - left, top - bottom, depth),
+                bottomAboveFloor: bottom, topAboveFloor: top, pointCount: nil)
+            space.cabinet = CabinetInfo(run: 0, index: 0, runWidth: right - left, depth: nil, parts: [part],
+                                        counterHeight: nil, gaps: [])
+            out.append((owner, part, space))
         }
-        guard depth >= o.recessMin else { return nil }
-        let left = ua.lowerBound + Float(cr.lowerBound) * cell, right = ua.lowerBound + Float(cr.upperBound + 1) * cell
-        let bottom = lt + Float(rr.lowerBound) * cell, top = lt + Float(rr.upperBound + 1) * cell
-        var c = t * ((left + right) / 2) + n * (front - depth / 2)
-        c.y = floor + (bottom + top) / 2
-        let lowerU = simd_dot(lower.center, t)
-        var part = CabinetPart(kind: .recess, left: left - lowerU, right: right - lowerU, bottomAboveFloor: bottom,
-                               topAboveFloor: top, depth: depth, center: c, normal: n)
-        if atLeast { part.depthAtLeast = true }
-        guard let tf = part.worldTransform else { return nil }
-        var space = LayeredObject(
-            id: "space:\(lower.id)~\(upper.map { String($0.id.suffix(8)) } ?? "band")", source: .cabinet,
-            category: LayeredObject.spaceCategory, layer: .fixed,
-            reason: String(format: "%@ 앞면보다 %.0fcm%@ 들어간 빈 공간(RoomPlan 결과에는 없음)",
-                           upper == nil ? "장 가운데 열린 단, 장" : "아래 장과 위 장 사이, 아래 장", depth * 100, atLeast ? " 이상" : ""),
-            transform: tf, dimensions: SIMD3(right - left, top - bottom, depth),
-            bottomAboveFloor: bottom, topAboveFloor: top, pointCount: nil)
-        space.cabinet = CabinetInfo(run: 0, index: 0, runWidth: right - left, depth: nil, parts: [part],
-                                    counterHeight: nil, gaps: [])
-        return (part, space)
+        return out
     }
 
     /// 물체 상자를 수평 방향 `d`에 투영한 범위(m)
@@ -1165,6 +1314,9 @@ nonisolated public enum CabinetFront {
                 if let lowest, counter != nil, byTarget[lowest.id] == nil { byTarget[lowest.id] = (lowest, []) }
                 for (id, (_, parts)) in byTarget {
                     for (k, p) in parts.enumerated() {
+                        // RoomPlan 장 안의 작고 얕은 칸(한 변 25cm 미만, 깊이 30cm 미만)은 상자가 몇 cm만 달라도 생겼다 없어져
+                        // 공간으로 만들지 않는다(실측 26건에 상자를 3cm 밀어 본 결과). 근거로는 남긴다
+                        guard min(p.width, p.height) >= 0.25 || p.depth >= 0.3 else { continue }
                         if let sp = space(p, index: index, owner: id, k: (attached[id]?.parts.count ?? 0) + k + 1) { spaces.append(sp) }
                     }
                     var info = attached[id] ?? CabinetInfo(run: runID, index: index, runWidth: runWidth, depth: run.runDepth,
