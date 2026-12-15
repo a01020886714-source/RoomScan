@@ -27,7 +27,7 @@ struct RootView: View {
                     case .scan:
                         #if DEBUG
                         if DebugLaunchOptions.scanPreview {
-                            ScanPreviewView(resultID: DebugLaunchOptions.previewResultID ?? library.scans.first?.id,
+                            ScanPreviewView(resultID: DebugLaunchOptions.previewResult(in: library.scans),
                                             onFinished: { router.showResult($0) },
                                             onCancel: { router.popToRoot() })
                         } else {

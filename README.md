@@ -210,9 +210,10 @@ xcodebuild -project RoomScan.xcodeproj -scheme RoomScan -destination 'generic/pl
   - ‘완료’를 누르면 실제와 같은 정리 다섯 단계를 거친 뒤 결과 화면을 엽니다(기본은 가장 최근 스캔).
   - `-RoomScanStartScan YES`: 실행하자마자 스캔 화면을 엽니다.
   - `-RoomScanPreviewAutoFinish 30`: 30초 뒤에 ‘완료’를 누른 것처럼 진행합니다. 손대지 않고 녹화할 때 씁니다.
-  - `-RoomScanPreviewBackdrop green|black`: 카메라 자리를 크로마키 초록이나 검정으로 채웁니다(영상 합성용).
-  - `-RoomScanPreviewGuidance moveSlower`, `-RoomScanPreviewPhase finishing|interrupted|failed`, `-RoomScanPreviewDiagnostics YES`, `-RoomScanPreviewResult <UUID>`: 특정 상태로 고정합니다.
-  - 녹화 예: `xcrun simctl io <기기> recordVideo --codec=h264 demo.mp4`를 켠 뒤 `xcrun simctl launch <기기> com.roomscan.dev.q5p36 -RoomScanScanPreview YES -RoomScanStartScan YES -RoomScanPreviewAutoFinish 30`
+  - `-RoomScanPreviewBackdrop green|black`: 카메라 자리를 크로마키 초록이나 검정으로 채웁니다(영상 합성용). 초록이면 안내·버튼 칸과 정리 카드를 불투명하게 그리고 화면 어둡게 하기를 끕니다. 초록이 비치지 않게 하기 위해서입니다(`-RoomScanPreviewOpaque YES`로 따로 켤 수도 있음).
+  - `-RoomScanPreviewResult synthetic`: 정리가 끝나면 실제 집 대신 합성 테스트 방을 엽니다(`-RoomScanSeedSynthetic YES`와 함께). UUID를 주면 그 스캔을 엽니다.
+  - `-RoomScanPreviewGuidance moveSlower`, `-RoomScanPreviewPhase finishing|interrupted|failed`, `-RoomScanPreviewDiagnostics YES`: 특정 상태로 고정합니다.
+  - 녹화 예: `xcrun simctl io <기기> recordVideo --codec=h264 demo.mp4`를 켠 뒤 `xcrun simctl launch <기기> com.roomscan.dev.q5p36 -RoomScanScanPreview YES -RoomScanStartScan YES -RoomScanPreviewAutoFinish 30 -RoomScanPreviewBackdrop green -RoomScanSeedSynthetic YES -RoomScanPreviewResult synthetic`
 
 ## 검증 상태 (2026-12-09)
 

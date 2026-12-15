@@ -89,15 +89,22 @@ protocol ScanLiveModel: AnyObject, Observable {
 
 extension ScanCaptureController: ScanLiveModel {}
 
+extension EnvironmentValues {
+    /// 안내·버튼 칸을 반투명 대신 불투명하게 그린다(시연 영상을 크로마키로 합성할 때 배경색이 비치지 않게).
+    @Entry var scanOverlayOpaque = false
+}
+
 /// 카메라 화면 위에 얹는 한 줄 안내, 수집 상태, 완료 버튼, 단계 카드.
 struct ScanOverlay<Model: ScanLiveModel>: View {
     let model: Model
     let onCancel: () -> Void
+    let opaque: Bool
     @State private var showDiagnostics: Bool
 
-    init(model: Model, showDiagnostics: Bool = false, onCancel: @escaping () -> Void) {
+    init(model: Model, showDiagnostics: Bool = false, opaque: Bool = false, onCancel: @escaping () -> Void) {
         self.model = model
         self.onCancel = onCancel
+        self.opaque = opaque
         _showDiagnostics = State(initialValue: showDiagnostics)
     }
 
@@ -113,12 +120,14 @@ struct ScanOverlay<Model: ScanLiveModel>: View {
 
             PhaseOverlay(model: model, onDiscard: onCancel)
         }
+        .environment(\.scanOverlayOpaque, opaque)
     }
 }
 
 /// 실시간 한 줄 안내. guidance만 읽으므로 이 뷰만 다시 그려진다.
 private struct GuidanceBanner<Model: ScanLiveModel>: View {
     let model: Model
+    @Environment(\.scanOverlayOpaque) private var opaque
 
     var body: some View {
         let kind = model.guidance
@@ -129,7 +138,8 @@ private struct GuidanceBanner<Model: ScanLiveModel>: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(kind.isWarning ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.ultraThinMaterial.opacity(0.9)),
+            .background(kind.isWarning ? AnyShapeStyle(Color.yellow)
+                        : opaque ? AnyShapeStyle(Color(white: 0.2)) : AnyShapeStyle(.ultraThinMaterial.opacity(0.9)),
                         in: RoundedRectangle(cornerRadius: 14))
             .environment(\.colorScheme, .dark)
             .contentTransition(.opacity)
@@ -140,6 +150,7 @@ private struct GuidanceBanner<Model: ScanLiveModel>: View {
 
 private struct ScanControls<Model: ScanLiveModel>: View {
     let model: Model
+    @Environment(\.scanOverlayOpaque) private var opaque
     @Binding var showDiagnostics: Bool
     let onCancel: () -> Void
 
@@ -173,7 +184,7 @@ private struct ScanControls<Model: ScanLiveModel>: View {
             }
         }
         .padding(14)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        .background(opaque ? Color(white: 0.1) : .black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
     }
 
     static func compact(_ n: Int) -> String {
@@ -188,6 +199,7 @@ private struct ScanControls<Model: ScanLiveModel>: View {
 /// 공유 ARSession 동시 수집 진단 (2Hz 갱신)
 private struct DiagnosticsPanel<Model: ScanLiveModel>: View {
     let model: Model
+    @Environment(\.scanOverlayOpaque) private var opaque
 
     var body: some View {
         let s = model.stats
@@ -210,12 +222,13 @@ private struct DiagnosticsPanel<Model: ScanLiveModel>: View {
         .foregroundStyle(.green)
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+        .background(opaque ? Color(white: 0.05) : .black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
 private struct PhaseOverlay<Model: ScanLiveModel>: View {
     let model: Model
+    @Environment(\.scanOverlayOpaque) private var opaque
     let onDiscard: () -> Void
 
     var body: some View {
@@ -251,11 +264,12 @@ private struct PhaseOverlay<Model: ScanLiveModel>: View {
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
+            (opaque ? Color.clear : Color.black.opacity(0.55)).ignoresSafeArea()
             VStack(spacing: 12, content: content)
                 .padding(24)
                 .frame(maxWidth: 340)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .background(opaque ? AnyShapeStyle(Color(white: 0.16)) : AnyShapeStyle(.regularMaterial),
+                            in: RoundedRectangle(cornerRadius: 20))
                 .environment(\.colorScheme, .dark)
         }
     }

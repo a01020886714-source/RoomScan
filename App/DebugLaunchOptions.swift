@@ -16,8 +16,9 @@ import SwiftUI
 ///   - `-RoomScanPreviewPhase finishing` : running/finishing/interrupted/failed 중 단계 카드
 ///   - `-RoomScanPreviewDiagnostics YES` : 진단 칸을 펼친 채로 연다
 ///   - `-RoomScanPreviewAutoFinish 40`   : 40초 뒤 '완료'를 누른 것처럼 정리 단계로 넘어간다(손대지 않고 녹화)
-///   - `-RoomScanPreviewResult <UUID>`   : 정리가 끝나면 열 결과 화면(없으면 가장 최근 스캔)
-///   - `-RoomScanPreviewBackdrop green`  : 카메라 자리를 크로마키 초록(또는 black)으로 비운다(영상 합성용)
+///   - `-RoomScanPreviewResult <UUID>`   : 정리가 끝나면 열 결과 화면. `synthetic`이면 합성 테스트 방(없으면 가장 최근 스캔)
+///   - `-RoomScanPreviewBackdrop green`  : 카메라 자리를 크로마키 초록(또는 black)으로 비우고 안내·버튼 칸을 불투명하게 그린다(영상 합성용)
+///   - `-RoomScanPreviewOpaque YES`      : 배경과 상관없이 안내·버튼 칸을 불투명하게 그린다
 enum DebugLaunchOptions {
     static var scanPreview: Bool { UserDefaults.standard.bool(forKey: "RoomScanScanPreview") }
     static var previewDiagnostics: Bool { UserDefaults.standard.bool(forKey: "RoomScanPreviewDiagnostics") }
@@ -28,8 +29,17 @@ enum DebugLaunchOptions {
         let t = UserDefaults.standard.double(forKey: "RoomScanPreviewAutoFinish")
         return t > 0 ? t : nil
     }
-    static var previewResultID: UUID? {
-        UserDefaults.standard.string(forKey: "RoomScanPreviewResult").flatMap(UUID.init(uuidString:))
+    /// 미리보기 정리가 끝나면 열 결과 화면
+    static func previewResult(in scans: [ScanMetadata]) -> UUID? {
+        switch UserDefaults.standard.string(forKey: "RoomScanPreviewResult") {
+        case "synthetic": scans.first(where: \.isSynthetic)?.id ?? scans.first?.id
+        case let value?: UUID(uuidString: value) ?? scans.first?.id
+        case nil: scans.first?.id
+        }
+    }
+    /// 크로마키 배경이면 반투명 칸에 배경색이 비치므로 불투명하게 그린다
+    static var previewOpaque: Bool {
+        UserDefaults.standard.bool(forKey: "RoomScanPreviewOpaque") || previewBackdrop == "green"
     }
     static var previewBackdrop: String? { UserDefaults.standard.string(forKey: "RoomScanPreviewBackdrop") }
     static var previewPhase: ScanCaptureController.Phase {
@@ -250,7 +260,8 @@ struct ScanPreviewView: View {
     var body: some View {
         ZStack {
             backdrop
-            ScanOverlay(model: model, showDiagnostics: DebugLaunchOptions.previewDiagnostics, onCancel: onCancel)
+            ScanOverlay(model: model, showDiagnostics: DebugLaunchOptions.previewDiagnostics,
+                        opaque: DebugLaunchOptions.previewOpaque, onCancel: onCancel)
         }
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden()
