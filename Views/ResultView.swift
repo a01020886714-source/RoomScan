@@ -634,6 +634,27 @@ extension LayeredObject {
         return s
     }
 
+    /// 가전 설치 칸. 예: "설치 칸 103–110 × 190 × 56? cm · 가로 범위, 깊이 추정 → 실측 필요"
+    /// ↓ 이하(가전 테두리에 가림) · ↑ 이상(장 끝 못 찾음) · ? 추정 · a–b 범위
+    var slotText: String? {
+        guard let s = slot else { return nil }
+        func v(_ x: ApplianceSlot.Size) -> String {
+            switch x.certainty {
+            case .measured: String(format: "%.0f", x.value * 100)
+            case .atMost: String(format: "%.0f↓", x.value * 100)
+            case .atLeast: String(format: "%.0f↑", x.value * 100)
+            case .estimated: String(format: "%.0f?", x.value * 100)
+            case .range: String(format: "%.0f–%.0f", (x.low ?? x.value) * 100, x.value * 100)
+            }
+        }
+        var text = "설치 칸 " + v(s.width) + " × " + v(s.height) + " × " + (s.depth.map(v) ?? "–") + " cm"
+        let unsure = [("가로", s.width), ("높이", s.height)].filter { $0.1.certainty != .measured }
+            .map { "\($0.0) \($0.1.certainty.koreanName)" }
+            + (s.depth.map { $0.certainty == .measured ? [] : ["깊이 \($0.certainty.koreanName)"] } ?? ["깊이 모름"])
+        if !unsure.isEmpty { text += " · " + unsure.joined(separator: ", ") + " → 실측 필요" }
+        return text
+    }
+
     /// 장 입구. 예: "장 입구 가로 102 · 높이 185 cm · 장보다 11 cm 튀어나옴"
     var openingText: String? {
         guard let o = opening else { return nil }
@@ -733,6 +754,7 @@ extension LayeredObject {
         if let hintText { lines.append(hintText) }
         lines += cabinetLines
         if let frontText { lines.append(frontText) }
+        if let slotText { lines.append(slotText) }
         if let openingText { lines.append(openingText) }
         if let bayText { lines.append(bayText) }
         if let readTextLine { lines.append(readTextLine) }
@@ -827,6 +849,10 @@ private struct ObjectLayerRow: View {
                 Text(object.sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let front = object.frontText {
                     Text(front).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let slot = object.slotText {
+                    Text(slot).font(.caption.monospacedDigit())
+                        .foregroundStyle(object.slot?.needsMeasure == true ? .orange : .secondary)
                 }
                 if let opening = object.openingText {
                     Text(opening).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

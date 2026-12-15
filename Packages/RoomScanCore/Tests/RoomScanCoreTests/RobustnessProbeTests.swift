@@ -131,4 +131,89 @@ struct RobustnessProbeTests {
         }
         print(report + "\n[rob] 문제 \(bad) / 비교 \(total)")
     }
+
+    nonisolated static func slotLine(_ o: LayeredObject) -> String {
+        guard let s = o.slot else { return "칸 없음(앞면 못 잼)" }
+        func v(_ x: ApplianceSlot.Size?) -> String {
+            guard let x else { return "–" }
+            if x.certainty == .range { return String(format: "%.0f–%.0f", (x.low ?? 0) * 100, x.value * 100) }
+            return String(format: "%.0f", x.value * 100) + (x.certainty == .measured ? "" : x.certainty == .atMost ? "↓" : x.certainty == .atLeast ? "↑" : "?")
+        }
+        let faces = (o.opening?.faces ?? []).map { String(format: "%@%.0f%@/%.1f", String($0.side.rawValue.prefix(1)), $0.gap * 100,
+                                                                     $0.narrowestGap.map { String(format: "(%.0f)", $0 * 100) } ?? "", $0.setback * 100) }
+        return "\(v(s.width))×\(v(s.height))×\(v(s.depth)) 바닥\(s.bottomAboveFloor.map { String(format: "%.0f", $0 * 100) } ?? "-")"
+            + " [앞 \(o.front.map { String(format: "%.0f×%.0f@%.0f", $0.width * 100, $0.height * 100, ($0.bottomAboveFloor ?? -1) * 100) } ?? "-") \(faces.joined(separator: " "))]"
+    }
+
+    /// `ROOMSCAN_SLOTS=<Scans 폴더>`: 가전 설치 칸을 스캔마다 출력하고, 가전 RoomPlan 상자를 바꿔도 같은지 본다
+    @Test("가전 설치 칸: 가전 상자를 바꿔도 같은지", .enabled(if: ProcessInfo.processInfo.environment["ROOMSCAN_SLOTS"] != nil))
+    func slots() throws {
+        let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_SLOTS"]!, directoryHint: .isDirectory)
+        let store = ScanStore(root: root)
+        let isFront = { (o: LayeredObject) in o.isAppliance && ApplianceFront.frontCategories.contains(o.kind) }
+        let edits: [Edit] = [
+            ("그대로", { $0 }),
+            ("옆 +3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(0.03, 0, 0))] } }),
+            ("옆 −3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(-0.03, 0, 0))] } }),
+            ("앞 +3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(0, 0, 0.03))] } }),
+            ("뒤 −3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(0, 0, -0.03))] } }),
+            ("위 +3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(0, 0.03, 0))] } }),
+            ("넓게 +8%", { Self.each($0, where: isFront) { [Self.box($0, dimensions: $0.dimensions * SIMD3(1.08, 1.05, 1))] } }),
+            ("좁게 −8%", { Self.each($0, where: isFront) { [Self.box($0, dimensions: $0.dimensions * SIMD3(0.92, 0.95, 1))] } }),
+            ("2도 돌림", { Self.each($0, where: isFront) { o in
+                [Self.box(o, transform: o.transform * simd_float4x4(simd_quatf(angle: 2 * .pi / 180, axis: SIMD3(0, 1, 0))))] } }),
+        ]
+        var shaky = 0, total = 0
+        for meta in store.list() {
+            let loaded = try store.load(id: meta.id)
+            guard let file = loaded.objects, !loaded.points.isEmpty else { continue }
+            func run(_ objs: [LayeredObject]) -> [LayeredObject] {
+                ApplianceBay.annotate(ApplianceFront.annotate(objs, points: loaded.points, floorHeight: file.floorHeight),
+                                      points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight)
+                    .filter(isFront)
+            }
+            let base = run(file.all)
+            // `ROOMSCAN_SLOT_DUMP=<폴더>`: 가전 앞면 둘레 점을 앞면 기준 좌표(x 오른쪽, y 위, z 방 쪽)로 남긴다
+            if let dir = ProcessInfo.processInfo.environment["ROOMSCAN_SLOT_DUMP"] {
+                for o in base {
+                    guard let f = o.front else { continue }
+                    let t = o.transform
+                    var ex = simd_normalize(SIMD3(t.columns.0.x, 0, t.columns.0.z)), fz = simd_normalize(SIMD3(t.columns.2.x, 0, t.columns.2.z))
+                    if f.plane < 0 { fz = -fz; ex = -ex }
+                    let c4 = t * SIMD4(f.center.x, f.center.y, f.plane, 1)
+                    let fc = SIMD3(c4.x, c4.y, c4.z)
+                    var csv = "x,y,z,r,g,b\n"
+                    for p in loaded.points {
+                        let q = p.position - fc
+                        let x = simd_dot(q, ex), z = simd_dot(q, fz)
+                        guard abs(x) < f.width / 2 + 0.5, z > -0.6, z < 0.3, abs(q.y) < f.height / 2 + 0.6 else { continue }
+                        csv += String(format: "%.4f,%.4f,%.4f,%d,%d,%d\n", x, q.y, z, Int(p.color.x), Int(p.color.y), Int(p.color.z))
+                    }
+                    let fy = (f.bottomAboveFloor ?? 0) + f.height / 2
+                    try csv.write(to: URL(filePath: dir).appending(path: "\(meta.id.uuidString.prefix(8))-\(o.kind)-w\(Int(f.width * 100))-h\(Int(f.height * 100))-cy\(Int(fy * 100)).csv"), atomically: true, encoding: .utf8)
+                }
+            }
+            for (k, o) in base.enumerated() {
+                var line = "[slot] \(meta.id.uuidString.prefix(8)) \(o.kind) \(Self.slotLine(o))"
+                for (title, edit) in edits.dropFirst() where ProcessInfo.processInfo.environment["ROOMSCAN_SLOT_DUMP"] == nil {
+                    let other = run(edit(file.all))
+                    guard k < other.count else { continue }
+                    let a = o.slot, b = other[k].slot
+                    func d(_ x: ApplianceSlot.Size?, _ y: ApplianceSlot.Size?) -> Bool {
+                        switch (x, y) {
+                        case (nil, nil): false
+                        case let (x?, y?): abs(x.value - y.value) > 0.03 || x.certainty != y.certainty
+                        default: true
+                        }
+                    }
+                    total += 1
+                    let differs = (a == nil) != (b == nil) || d(a?.width, b?.width) || d(a?.height, b?.height) || d(a?.depth, b?.depth)
+                    if differs { shaky += 1; line += "\n[slot]    흔들림 \(title): \(Self.slotLine(other[k]))" }
+                }
+                print(line)
+                if let s = o.slot { for r in [s.width.reason, s.height.reason, s.depth?.reason].compactMap({ $0 }) { print("[slot]    · \(r)") } }
+            }
+        }
+        print("[slot] 흔들림 \(shaky)/\(total)")
+    }
 }

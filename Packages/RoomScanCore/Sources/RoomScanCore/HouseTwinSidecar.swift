@@ -115,11 +115,13 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var bay: Bay?
         /// 장 입구(둘레 장 앞면에서 잰 가로·높이, 장보다 튀어나온 길이, 쪽마다 틈). 둘레 장을 못 찾으면 null
         public var opening: ApplianceOpening?
+        /// 가전 설치 칸 가로·높이·깊이와 값마다 확실한 정도(`measured`가 아니면 실측으로 확인). 앞면을 못 쟀으면 null
+        public var slot: ApplianceSlot?
 
         enum CodingKeys: String, CodingKey {
             case roomPlanID, category, confidence, inUSDZ, hideRequested, center, yawDegrees, box, front
             case scannedMM = "scanned_mm"
-            case sizeSource, readText, bay, opening
+            case sizeSource, readText, bay, opening, slot
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -138,6 +140,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             try c.encodeIfPresent(readText, forKey: .readText)
             try c.encode(bay, forKey: .bay)
             try c.encode(opening, forKey: .opening)
+            try c.encode(slot, forKey: .slot)
         }
     }
 
@@ -205,7 +208,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             case applianceFront
             /// 가전 모델명을 못 읽음(또는 한 번만 읽어 확실하지 않음)
             case applianceModel
-            /// 장 입구 가로를 못 잼(양옆 장 끝 중 못 찾은 쪽이 있음)
+            /// 설치 칸(장 입구) 가로·높이를 확실히 못 잼: 장 끝을 못 찾았거나 가전 앞면에 가려 보이지 않음
             case applianceOpening
             /// RoomPlan은 수납장으로 봤지만 가전 글자를 읽어 가전일 수 있음(target은 수납장 id).
             /// 장 앞면에서 색이 다른 앞면(target은 `cabinet:` id)도 여기
@@ -316,11 +319,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                 size = Millimeters(meters: front?.width ?? obj.dimensions.x, front?.height ?? obj.dimensions.y, nil)
                 unknowns.append(Unknown(kind: .applianceDepth, target: obj.id,
                                         message: Self.depthMessage(name: name, box: obj.dimensions.z, bay: obj.bay)))
-                if front != nil, obj.opening?.width == nil {
-                    let found = Set(obj.opening?.faces.map(\.side) ?? [])
-                    let missing = [ApplianceOpening.Side.left, .right].filter { !found.contains($0) }.map(\.koreanName)
-                    unknowns.append(Unknown(kind: .applianceOpening, target: obj.id,
-                                            message: "\(name) 장 입구 가로: \(missing.joined(separator: "·")) 장 끝을 찾지 못했습니다(장이 없거나 가려졌거나 물건이 있음)."))
+                if let slot = obj.slot, let message = Self.slotMessage(name: name, slot: slot) {
+                    unknowns.append(Unknown(kind: .applianceOpening, target: obj.id, message: message))
                 }
                 if front == nil {
                     unknowns.append(Unknown(kind: .applianceFront, target: obj.id,
@@ -348,7 +348,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                              center: t.translation, yawDegrees: yaw, box: obj.dimensions, front: front,
                              scannedMM: size,
                              sizeSource: front == nil ? .roomPlanBox : .lidarFront, readText: obj.readText,
-                             bay: obj.bay.map(Bay.init), opening: obj.opening)
+                             bay: obj.bay.map(Bay.init), opening: obj.opening, slot: obj.slot)
         }
         let cabinets = objects.filter { $0.cabinet != nil }
             .compactMap { obj -> Cabinet? in
@@ -420,6 +420,18 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         return HouseTwinSidecar(scan: scan, floorHeight: floorHeight, ceilingAboveFloor: ceiling,
                                 ceilingFromPoints: levels?.ceilingFromPoints ?? false, alignment: alignment,
                                 appliances: appliances, cabinets: cabinets, walls: wallItems, unknowns: unknowns)
+    }
+
+    /// 설치 칸 가로·높이 중 실측이 아닌 값 안내(깊이는 `applianceDepth`에 적는다). 모두 실측이면 nil
+    static func slotMessage(name: String, slot: ApplianceSlot) -> String? {
+        let parts = [("가로", slot.width), ("높이", slot.height)].filter { $0.1.certainty != .measured }
+            .map { name, size in
+                let value = size.low.map { String(format: "%.0f–%.0fcm", $0 * 100, size.value * 100) }
+                    ?? String(format: "%.0fcm", size.value * 100)
+                return "\(name) \(value) \(size.certainty.koreanName): \(size.reason ?? "")"
+            }
+        guard !parts.isEmpty else { return nil }
+        return "\(name) 설치 칸 " + parts.joined(separator: " / ") + ". 실측으로 확인하세요."
     }
 
     /// 가전 깊이 안내. 자리 깊이를 쟀으면 함께 적는다(제품 깊이는 여전히 모른다)

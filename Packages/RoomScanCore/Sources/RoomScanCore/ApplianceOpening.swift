@@ -35,6 +35,9 @@ nonisolated public struct ApplianceOpening: Codable, Sendable, Equatable {
         public var along: ClosedRange<Float>?
         /// 옆(왼쪽·오른쪽) 장 앞면을 찾은 높이(바닥에서, m). 바닥을 모르거나 위·아래 장이면 nil
         public var heightAboveFloor: ClosedRange<Float>?
+        /// 장 끝이 흐릴 때(틈에 번진 점이 장 앞면과 섞임) 가장 좁게 본 틈(m). `gap`은 장 앞면만 모인 첫 칸.
+        /// 둘이 2cm 안이면 nil
+        public var narrowestGap: Float?
 
         public init(side: Side, setback: Float, gap: Float, points: Int,
                     along: ClosedRange<Float>? = nil, heightAboveFloor: ClosedRange<Float>? = nil) {
@@ -88,6 +91,8 @@ nonisolated public extension ApplianceOpening {
         public var minFaceShare: Float = 0.35
         /// 장 끝: 가전 쪽에서부터 칸마다 보아, 장 앞면 칸 점 수 중앙값의 이 비율을 처음 넘는 칸
         public var edgeDensity: Float = 0.5
+        /// 장 끝 칸: 그 칸 점(가전 앞면 −5cm…+40cm 깊이) 중 이 비율 이상이 장 앞면(±faceBand)에 있어야 한다
+        public var edgePurity: Float = 0.6
         /// 가전 아래가 바닥에서 이보다 가까우면 아래 장은 찾지 않는다(m)
         public var floorClearance: Float = 0.10
         /// 가전 앞면 점: 앞면 평면에서 ±m
@@ -212,17 +217,25 @@ nonisolated public extension ApplianceOpening {
         guard onOuter >= o.minFacePoints, Float(onOuter) >= o.minFaceShare * Float(outer.count) else { return nil }
         let on = pts.filter(onFace)
 
-        // 장 끝: 가전 쪽부터 칸을 보며 장 앞면 점이 충분히 빽빽해지는 첫 칸
+        // 장 끝: 가전 쪽부터 칸을 보며 장 앞면 점이 충분히 빽빽하고, 그 칸 점 대부분이 장 앞면에 있는 첫 칸.
+        // 가전 앞면 끝과 장 앞면 사이 틈에는 두 면 사이를 잇는 번진 점(비스듬한 줄)이 생긴다. 실측: 냉장고 왼쪽 틈 9cm가
+        // 번진 점이 장 앞면 깊이를 지나가 0으로 잡혔다. 번진 점은 여러 깊이에 퍼져 있어 그 칸은 장 앞면 비율이 낮다
         let m = Int((o.reach / o.bin).rounded(.up))
-        var counts = [Int](repeating: 0, count: m)
+        var counts = [Int](repeating: 0, count: m), totals = [Int](repeating: 0, count: m)
         for p in on { counts[min(m - 1, max(0, Int(p.t / o.bin)))] += 1 }
+        for p in pts { totals[min(m - 1, max(0, Int(p.t / o.bin)))] += 1 }
         let filled = counts.filter { $0 > 0 }.sorted()
         guard !filled.isEmpty else { return nil }
         let need = max(1, Int(Float(filled[filled.count / 2]) * o.edgeDensity))
-        guard let edge = counts.firstIndex(where: { $0 >= need }) else { return nil }
+        guard let dense = counts.firstIndex(where: { $0 >= need }) else { return nil }
+        let edge = counts.indices.first(where: {
+            counts[$0] >= need && Float(counts[$0]) >= o.edgePurity * Float(totals[$0])
+        }) ?? dense
         let gap = Float(edge) * o.bin
         // 튀어나온 길이는 장 끝(가전 바로 옆), 가전 가운데 높이·가로에서
-        return Face(side: side, setback: plane.at(gap, 0), gap: gap, points: on.count)
+        var face = Face(side: side, setback: plane.at(gap, 0), gap: gap, points: on.count)
+        if edge - dense >= 2 { face.narrowestGap = Float(dense) * o.bin }
+        return face
     }
 
     /// s = b + a_t·t + a_u·u. 한 방향으로 안 퍼졌으면 그 방향 기울기는 0
