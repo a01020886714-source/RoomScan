@@ -205,6 +205,14 @@ xcodebuild -project RoomScan.xcodeproj -scheme RoomScan -destination 'generic/pl
 - `-RoomScanDisplayMode 구조`: 결과 화면의 첫 보기 모드를 정합니다(통합 / 구조 / 포인트).
 - `-RoomScanOpenScan <UUID>`: 실행 직후 그 스캔을 엽니다.
 - `-RoomScanShowTemporary YES`: 결과 화면을 임시 물체를 켠 채로 엽니다.
+- `-RoomScanScanPreview YES`: 카메라·LiDAR 없이 스캔 화면(안내 한 줄·포인트·시간·취소/완료·정리 단계)을 띄웁니다. 시뮬레이터에서도 ‘스캔 시작’이 눌립니다. 아무것도 저장하지 않습니다. 화면 위 안내·버튼은 실제 스캔과 같은 `ScanOverlay`를 씁니다.
+  - 안내는 실제 스캔 순서대로 바뀝니다: 시작 안내 → 4초부터 다음 벽 안내 → 21–24초 ‘천천히 돌려 주세요’ → 다음 벽. 포인트는 초당 약 2,600개씩 늘어납니다.
+  - ‘완료’를 누르면 실제와 같은 정리 다섯 단계를 거친 뒤 결과 화면을 엽니다(기본은 가장 최근 스캔).
+  - `-RoomScanStartScan YES`: 실행하자마자 스캔 화면을 엽니다.
+  - `-RoomScanPreviewAutoFinish 30`: 30초 뒤에 ‘완료’를 누른 것처럼 진행합니다. 손대지 않고 녹화할 때 씁니다.
+  - `-RoomScanPreviewBackdrop green|black`: 카메라 자리를 크로마키 초록이나 검정으로 채웁니다(영상 합성용).
+  - `-RoomScanPreviewGuidance moveSlower`, `-RoomScanPreviewPhase finishing|interrupted|failed`, `-RoomScanPreviewDiagnostics YES`, `-RoomScanPreviewResult <UUID>`: 특정 상태로 고정합니다.
+  - 녹화 예: `xcrun simctl io <기기> recordVideo --codec=h264 demo.mp4`를 켠 뒤 `xcrun simctl launch <기기> com.roomscan.dev.q5p36 -RoomScanScanPreview YES -RoomScanStartScan YES -RoomScanPreviewAutoFinish 30`
 
 ## 검증 상태 (2026-12-09)
 

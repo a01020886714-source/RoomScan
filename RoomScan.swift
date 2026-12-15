@@ -25,14 +25,17 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case .scan:
-                        ScanView(store: library.store,
-                                 onFinished: { id in
-                                     Task {
-                                         await library.reload()
-                                         router.showResult(id)
-                                     }
-                                 },
-                                 onCancel: { router.popToRoot() })
+                        #if DEBUG
+                        if DebugLaunchOptions.scanPreview {
+                            ScanPreviewView(resultID: DebugLaunchOptions.previewResultID ?? library.scans.first?.id,
+                                            onFinished: { router.showResult($0) },
+                                            onCancel: { router.popToRoot() })
+                        } else {
+                            scanView
+                        }
+                        #else
+                        scanView
+                        #endif
                     case .result(let id): ResultView(scanID: id)
                     }
                 }
@@ -43,5 +46,16 @@ struct RootView: View {
             #endif
             if !library.isLoaded { await library.reload() }
         }
+    }
+
+    private var scanView: some View {
+        ScanView(store: library.store,
+                 onFinished: { id in
+                     Task {
+                         await library.reload()
+                         router.showResult(id)
+                     }
+                 },
+                 onCancel: { router.popToRoot() })
     }
 }

@@ -41,23 +41,13 @@ private struct ScanSessionView: View {
     let controller: ScanCaptureController
     let onFinished: (UUID) -> Void
     let onCancel: () -> Void
-    @State private var showDiagnostics = false
 
     var body: some View {
         ZStack {
             RoomCaptureContainer(captureView: controller.captureView)
                 .ignoresSafeArea()
 
-            VStack(spacing: 12) {
-                GuidanceBanner(controller: controller)
-                Spacer()
-                if showDiagnostics { DiagnosticsPanel(controller: controller) }
-                ScanControls(controller: controller, showDiagnostics: $showDiagnostics,
-                             onCancel: cancel)
-            }
-            .padding()
-
-            PhaseOverlay(controller: controller, onDiscard: cancel)
+            ScanOverlay(model: controller, onCancel: cancel)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -88,12 +78,50 @@ private struct ScanSessionView: View {
     }
 }
 
-/// 실시간 한 줄 안내. guidance만 읽으므로 이 뷰만 다시 그려진다.
-private struct GuidanceBanner: View {
-    let controller: ScanCaptureController
+/// 스캔 화면 위 안내·버튼이 읽는 상태. 실제 수집(ScanCaptureController)과
+/// 개발용 화면 미리보기가 같은 화면을 그리도록 나눠 둔다.
+protocol ScanLiveModel: AnyObject, Observable {
+    var phase: ScanCaptureController.Phase { get }
+    var guidance: GuidanceKind { get }
+    var stats: ScanCaptureController.LiveStats { get }
+    func requestFinish()
+}
+
+extension ScanCaptureController: ScanLiveModel {}
+
+/// 카메라 화면 위에 얹는 한 줄 안내, 수집 상태, 완료 버튼, 단계 카드.
+struct ScanOverlay<Model: ScanLiveModel>: View {
+    let model: Model
+    let onCancel: () -> Void
+    @State private var showDiagnostics: Bool
+
+    init(model: Model, showDiagnostics: Bool = false, onCancel: @escaping () -> Void) {
+        self.model = model
+        self.onCancel = onCancel
+        _showDiagnostics = State(initialValue: showDiagnostics)
+    }
 
     var body: some View {
-        let kind = controller.guidance
+        ZStack {
+            VStack(spacing: 12) {
+                GuidanceBanner(model: model)
+                Spacer()
+                if showDiagnostics { DiagnosticsPanel(model: model) }
+                ScanControls(model: model, showDiagnostics: $showDiagnostics, onCancel: onCancel)
+            }
+            .padding()
+
+            PhaseOverlay(model: model, onDiscard: onCancel)
+        }
+    }
+}
+
+/// 실시간 한 줄 안내. guidance만 읽으므로 이 뷰만 다시 그려진다.
+private struct GuidanceBanner<Model: ScanLiveModel>: View {
+    let model: Model
+
+    var body: some View {
+        let kind = model.guidance
         Label(kind.message, systemImage: kind.systemImage)
             .font(.headline)
             .multilineTextAlignment(.leading)
@@ -110,13 +138,13 @@ private struct GuidanceBanner: View {
     }
 }
 
-private struct ScanControls: View {
-    let controller: ScanCaptureController
+private struct ScanControls<Model: ScanLiveModel>: View {
+    let model: Model
     @Binding var showDiagnostics: Bool
     let onCancel: () -> Void
 
     var body: some View {
-        let stats = controller.stats
+        let stats = model.stats
         VStack(spacing: 10) {
             HStack(spacing: 12) {
                 Label(Self.compact(stats.points), systemImage: "circle.grid.3x3.fill")
@@ -137,11 +165,11 @@ private struct ScanControls: View {
                 Button("취소", role: .cancel, action: onCancel)
                     .buttonStyle(.bordered)
                     .tint(.white)
-                Button(action: controller.requestFinish) {
+                Button(action: model.requestFinish) {
                     Text("완료").font(.headline).frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(controller.phase != .running)
+                .disabled(model.phase != .running)
             }
         }
         .padding(14)
@@ -158,11 +186,11 @@ private struct ScanControls: View {
 }
 
 /// 공유 ARSession 동시 수집 진단 (2Hz 갱신)
-private struct DiagnosticsPanel: View {
-    let controller: ScanCaptureController
+private struct DiagnosticsPanel<Model: ScanLiveModel>: View {
+    let model: Model
 
     var body: some View {
-        let s = controller.stats
+        let s = model.stats
         let d = s.diagnostics
         VStack(alignment: .leading, spacing: 3) {
             Text("추적 \(s.tracking.rawValue) · 대기 작업 \(s.pendingJobs)/\(ScanCaptureController.maxPendingJobs)")
@@ -186,12 +214,12 @@ private struct DiagnosticsPanel: View {
     }
 }
 
-private struct PhaseOverlay: View {
-    let controller: ScanCaptureController
+private struct PhaseOverlay<Model: ScanLiveModel>: View {
+    let model: Model
     let onDiscard: () -> Void
 
     var body: some View {
-        switch controller.phase {
+        switch model.phase {
         case .finishing(let step):
             card {
                 ProgressView().controlSize(.large).tint(.white)
@@ -206,7 +234,7 @@ private struct PhaseOverlay: View {
                 Text("지금까지 모은 구조와 포인트로 저장할 수 있습니다.").font(.footnote).foregroundStyle(.secondary)
                 HStack {
                     Button("버리기", role: .destructive, action: onDiscard).buttonStyle(.bordered)
-                    Button("지금까지 저장", action: controller.requestFinish).buttonStyle(.borderedProminent)
+                    Button("지금까지 저장", action: model.requestFinish).buttonStyle(.borderedProminent)
                 }
             }
         case .failed(let message):

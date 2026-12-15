@@ -1,6 +1,8 @@
 #if DEBUG
 import Foundation
+import Observation
 import RoomPlan
+import SwiftUI
 
 /// 디버그 전용 실행 인자 (시뮬레이터에서 결과 화면·저장·다시 열기를 확인하기 위함)
 /// - `-RoomScanSeedSynthetic YES` : 합성 테스트 방을 '테스트 데이터'로 표시해 저장 (이미 있으면 재사용)
@@ -8,7 +10,37 @@ import RoomPlan
 /// - `-RoomScanOpenScan <UUID>`  : 실행 직후 그 스캔 결과 화면을 연다
 /// - `-RoomScanShowTemporary YES`: 결과 화면에서 임시 물체를 켠 채로 연다
 /// - `-RoomScanDisplayMode 구조`   : 결과 화면 첫 보기 모드 (통합/구조/포인트)
+/// - `-RoomScanScanPreview YES`   : 카메라·LiDAR 없이 스캔 화면(안내·버튼)만 띄운다. 시뮬레이터에서도 '스캔 시작'이 눌린다
+///   - `-RoomScanStartScan YES`         : 실행 직후 '스캔 시작'을 누른 것처럼 스캔 화면을 연다
+///   - `-RoomScanPreviewGuidance moveSlower` : 안내 한 줄을 고정한다(없으면 실제 스캔 순서대로 바뀜)
+///   - `-RoomScanPreviewPhase finishing` : running/finishing/interrupted/failed 중 단계 카드
+///   - `-RoomScanPreviewDiagnostics YES` : 진단 칸을 펼친 채로 연다
+///   - `-RoomScanPreviewAutoFinish 40`   : 40초 뒤 '완료'를 누른 것처럼 정리 단계로 넘어간다(손대지 않고 녹화)
+///   - `-RoomScanPreviewResult <UUID>`   : 정리가 끝나면 열 결과 화면(없으면 가장 최근 스캔)
+///   - `-RoomScanPreviewBackdrop green`  : 카메라 자리를 크로마키 초록(또는 black)으로 비운다(영상 합성용)
 enum DebugLaunchOptions {
+    static var scanPreview: Bool { UserDefaults.standard.bool(forKey: "RoomScanScanPreview") }
+    static var previewDiagnostics: Bool { UserDefaults.standard.bool(forKey: "RoomScanPreviewDiagnostics") }
+    static var previewGuidance: GuidanceKind? {
+        UserDefaults.standard.string(forKey: "RoomScanPreviewGuidance").flatMap(GuidanceKind.init(rawValue:))
+    }
+    static var previewAutoFinish: TimeInterval? {
+        let t = UserDefaults.standard.double(forKey: "RoomScanPreviewAutoFinish")
+        return t > 0 ? t : nil
+    }
+    static var previewResultID: UUID? {
+        UserDefaults.standard.string(forKey: "RoomScanPreviewResult").flatMap(UUID.init(uuidString:))
+    }
+    static var previewBackdrop: String? { UserDefaults.standard.string(forKey: "RoomScanPreviewBackdrop") }
+    static var previewPhase: ScanCaptureController.Phase {
+        switch UserDefaults.standard.string(forKey: "RoomScanPreviewPhase") {
+        case "finishing": .finishing(PreviewScanModel.finishingSteps[2])
+        case "interrupted": .interrupted("추적이 끊겨 RoomPlan 세션이 멈췄습니다.")
+        case "failed": .failed("저장 공간이 부족합니다.")
+        default: .running
+        }
+    }
+
     static var showTemporaryInitially: Bool { UserDefaults.standard.bool(forKey: "RoomScanShowTemporary") }
     /// `-RoomScanShowSpace YES`: 결과 화면을 열 때 벽 앞 빈 공간 시트를 바로 띄운다(시뮬레이터 화면 확인용)
     static var showSpaceInitially: Bool { UserDefaults.standard.bool(forKey: "RoomScanShowSpace") }
@@ -31,7 +63,9 @@ enum DebugLaunchOptions {
             await exportProbe(probe, store: library.store)
         }
         await library.reload()
-        if let id = defaults.string(forKey: "RoomScanOpenScan").flatMap(UUID.init(uuidString:)),
+        if scanPreview, defaults.bool(forKey: "RoomScanStartScan") {
+            router.startScan()
+        } else if let id = defaults.string(forKey: "RoomScanOpenScan").flatMap(UUID.init(uuidString:)),
            library.scans.contains(where: { $0.id == id }) {
             router.showResult(id)
         } else if defaults.bool(forKey: "RoomScanOpenLatest"), let latest = library.scans.first {
@@ -117,6 +151,133 @@ enum DebugLaunchOptions {
             print("[RoomScan] 합성 테스트 스캔 저장: \(saved.id) points=\(saved.pointCount)")
         } catch {
             print("[RoomScan] 합성 테스트 스캔 저장 실패: \(error)")
+        }
+    }
+}
+/// 개발용 스캔 화면 미리보기의 가짜 상태. 카메라·LiDAR를 쓰지 않고 저장도 하지 않는다.
+/// 안내 순서·문구·정리 단계는 실제 스캔(ScanCaptureController, GuidanceEngine)과 같게 흉내 낸다.
+@Observable
+final class PreviewScanModel: ScanLiveModel {
+    /// ScanCaptureController.finish와 같은 순서·문구
+    static let finishingSteps = ["프레임 수집을 마무리하는 중", "RoomPlan 세션을 닫는 중",
+                                 "구조 정리 · 포인트 다운샘플링 중", "정렬 검증 · 물체 층 나누는 중",
+                                 "로컬 패키지 저장 중"]
+    /// 실제 스캔의 흔한 흐름: 시작 안내(최소 3초) → 다음 벽 안내 → 중간에 한 번 빨리 돌려 경고 → 다시 다음 벽
+    static let script: [(at: TimeInterval, kind: GuidanceKind)] = [
+        (0, .start), (4, .continueSweep), (21, .moveSlower), (24, .continueSweep),
+    ]
+    /// 실기기 스캔 평균에 가까운 속도(2–3분에 30만 점대)
+    static let pointsPerSecond = 2_600
+    static let pointCap = 360_000
+
+    private(set) var phase: ScanCaptureController.Phase
+    private(set) var guidance: GuidanceKind
+    private(set) var stats = ScanCaptureController.LiveStats()
+    @ObservationIgnored private let fixedGuidance: GuidanceKind?
+    @ObservationIgnored private let autoFinish: TimeInterval?
+    @ObservationIgnored private let resultID: UUID?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(phase: ScanCaptureController.Phase, guidance: GuidanceKind?, autoFinish: TimeInterval?, resultID: UUID?) {
+        self.phase = phase
+        self.fixedGuidance = guidance
+        self.guidance = guidance ?? .start
+        self.autoFinish = autoFinish
+        self.resultID = resultID
+    }
+
+    func start() {
+        guard task == nil else { return }
+        stats.tracking = .normal
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self else { return }
+                self.advance()
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    /// 실제와 같은 정리 단계를 보여 준 뒤, 결과로 열 스캔이 있으면 finished로, 없으면 다시 스캔 중으로.
+    func requestFinish() {
+        switch phase {
+        case .running, .interrupted: break
+        default: return
+        }
+        Task { [weak self] in
+            for step in Self.finishingSteps {
+                self?.phase = .finishing(step)
+                try? await Task.sleep(for: .milliseconds(900))
+            }
+            guard let self else { return }
+            if let id = self.resultID { self.phase = .finished(id) } else { self.phase = .running }
+        }
+    }
+
+    private func advance() {
+        guard phase == .running else { return }
+        var s = stats
+        s.elapsed += 0.5
+        s.points = min(s.points + Self.pointsPerSecond / 2 + Int.random(in: -300...300), Self.pointCap)
+        s.pendingJobs = Int.random(in: 0...1)
+        stats = s
+        if fixedGuidance == nil, let kind = Self.script.last(where: { $0.at <= s.elapsed })?.kind, kind != guidance {
+            guidance = kind
+        }
+        if let autoFinish, s.elapsed >= autoFinish { requestFinish() }
+    }
+}
+
+/// 개발용 스캔 화면 미리보기. 카메라 자리는 비워 두고, 그 위 안내·버튼은 실제 스캔과 같은 ScanOverlay를 쓴다.
+struct ScanPreviewView: View {
+    let onFinished: (UUID) -> Void
+    let onCancel: () -> Void
+    @State private var model: PreviewScanModel
+
+    init(resultID: UUID?, onFinished: @escaping (UUID) -> Void, onCancel: @escaping () -> Void) {
+        self.onFinished = onFinished
+        self.onCancel = onCancel
+        _model = State(initialValue: PreviewScanModel(
+            phase: DebugLaunchOptions.previewPhase, guidance: DebugLaunchOptions.previewGuidance,
+            autoFinish: DebugLaunchOptions.previewAutoFinish, resultID: resultID))
+    }
+
+    var body: some View {
+        ZStack {
+            backdrop
+            ScanOverlay(model: model, showDiagnostics: DebugLaunchOptions.previewDiagnostics, onCancel: onCancel)
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .onAppear { model.start() }
+        .onDisappear { model.stop() }
+        .onChange(of: model.phase) { _, phase in
+            if case .finished(let id) = phase { onFinished(id) }
+        }
+    }
+
+    @ViewBuilder private var backdrop: some View {
+        switch DebugLaunchOptions.previewBackdrop {
+        case "green": Color(red: 0, green: 1, blue: 0).ignoresSafeArea()
+        case "black": Color.black.ignoresSafeArea()
+        default:
+            ZStack {
+                LinearGradient(colors: [Color(white: 0.22), Color(white: 0.08)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                VStack(spacing: 10) {
+                    Image(systemName: "camera.viewfinder").font(.system(size: 56))
+                    Text("카메라·LiDAR 화면 자리\n(시뮬레이터 미리보기 · 저장 안 함)")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white.opacity(0.35))
+            }
         }
     }
 }

@@ -60,11 +60,25 @@ struct HomeView: View {
     }
 
     private var canStart: Bool {
-        unsupportedReason == nil && permission != .denied && permission != .restricted
+        if isScanPreview { return true }
+        return unsupportedReason == nil && permission != .denied && permission != .restricted
+    }
+
+    /// 개발용 스캔 화면 미리보기(카메라 없이 안내·버튼만)
+    private var isScanPreview: Bool {
+        #if DEBUG
+        DebugLaunchOptions.scanPreview
+        #else
+        false
+        #endif
     }
 
     private func startScan() {
         guard canStart else { return }
+        if isScanPreview {
+            router.startScan()
+            return
+        }
         if permission == .authorized {
             router.startScan()
             return
