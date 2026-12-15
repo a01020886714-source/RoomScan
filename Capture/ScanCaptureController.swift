@@ -352,6 +352,15 @@ final class ScanCaptureController {
         textInFlight = false
         textReads += 1
         textLatency.record(output.ms)
+        // 진단 패널에서 스캔 중에 바로 보이도록 단계별 수를 쌓는다
+        diag.textReads = textReads
+        diag.textLines = (diag.textLines ?? 0) + output.lines
+        diag.textProductLines = (diag.textProductLines ?? 0) + output.productLines
+        diag.textNoPosition = (diag.textNoPosition ?? 0) + output.noPosition
+        if let error = output.error {
+            diag.textErrors = (diag.textErrors ?? 0) + 1
+            diag.textLastError = String(error.prefix(200))
+        }
         textSightings.append(contentsOf: output.sightings.prefix(Self.maxTextSightings - textSightings.count))
     }
 

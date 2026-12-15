@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import RoomPlan
 import SwiftUI
+import Vision
 
 /// 디버그 전용 실행 인자 (시뮬레이터에서 결과 화면·저장·다시 열기를 확인하기 위함)
 /// - `-RoomScanSeedSynthetic YES` : 합성 테스트 방을 '테스트 데이터'로 표시해 저장 (이미 있으면 재사용)
@@ -69,6 +70,9 @@ enum DebugLaunchOptions {
         if defaults.bool(forKey: "RoomScanSeedSynthetic") {
             await seedSynthetic(library.store)
         }
+        if defaults.bool(forKey: "RoomScanTextProbe") {
+            await textProbe()
+        }
         if let probe = defaults.string(forKey: "RoomScanExportProbe").flatMap(UUID.init(uuidString:)) {
             await exportProbe(probe, store: library.store)
         }
@@ -81,6 +85,81 @@ enum DebugLaunchOptions {
         } else if defaults.bool(forKey: "RoomScanOpenLatest"), let latest = library.scans.first {
             router.showResult(latest.id)
         }
+    }
+
+    /// `-RoomScanTextProbe YES`: 글자 그림을 만들어 여러 방식으로 읽고 Documents/TextProbe/log.txt에 남긴다.
+    /// iOS 27 기기에서 제품 글자를 하나도 못 읽은 원인 확인용(시뮬레이터 iOS 27에서도 돈다)
+    @concurrent
+    nonisolated static func textProbe() async {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let out = docs.appending(path: "TextProbe")
+        try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        var log: [String] = ["iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+        let size = CGSize(width: 1920, height: 1440)
+        let image = UIGraphicsImageRenderer(size: size, format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).image { ctx in
+            UIColor.white.setFill(); ctx.fill(CGRect(origin: .zero, size: size))
+            ("LG DIOS M871GBB" as NSString).draw(at: CGPoint(x: 200, y: 500),
+                                                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 120), .foregroundColor: UIColor.black])
+            ("삼성 비스포크 RF85C9" as NSString).draw(at: CGPoint(x: 200, y: 800),
+                                                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 100), .foregroundColor: UIColor.black])
+        }
+        guard let cg = image.cgImage else { log.append("그림 실패"); return }
+        // 앱과 같은 밝기 버퍼(OneComponent8)
+        var gray: CVPixelBuffer?
+        let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(nil, cg.width, cg.height, kCVPixelFormatType_OneComponent8, attrs, &gray)
+        if let gray {
+            CVPixelBufferLockBaseAddress(gray, [])
+            let ctx = CGContext(data: CVPixelBufferGetBaseAddress(gray), width: cg.width, height: cg.height, bitsPerComponent: 8,
+                                bytesPerRow: CVPixelBufferGetBytesPerRow(gray), space: CGColorSpaceCreateDeviceGray(),
+                                bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            CVPixelBufferUnlockBaseAddress(gray, [])
+        }
+        func legacy(_ name: String, languages: [String]?, handler: VNImageRequestHandler) {
+            let r = VNRecognizeTextRequest()
+            r.recognitionLevel = .accurate
+            r.usesLanguageCorrection = false
+            if let languages { r.recognitionLanguages = languages }
+            r.minimumTextHeight = 0.01
+            do {
+                try handler.perform([r])
+                let lines = (r.results ?? []).compactMap { $0.topCandidates(1).first.map { "\($0.string)(\(String(format: "%.2f", $0.confidence)))" } }
+                log.append("\(name): \(lines.count)줄 \(lines)")
+            } catch {
+                log.append("\(name): 오류 \(error)")
+            }
+        }
+        if let gray {
+            legacy("옛 방식·밝기 버퍼·ko+en(앱과 같음)", languages: ["ko-KR", "en-US"],
+                   handler: VNImageRequestHandler(cvPixelBuffer: gray, orientation: .up, options: [:]))
+            legacy("옛 방식·밝기 버퍼·en", languages: ["en-US"],
+                   handler: VNImageRequestHandler(cvPixelBuffer: gray, orientation: .up, options: [:]))
+            legacy("옛 방식·밝기 버퍼·기본 언어", languages: nil,
+                   handler: VNImageRequestHandler(cvPixelBuffer: gray, orientation: .up, options: [:]))
+        }
+        legacy("옛 방식·컬러 그림·ko+en", languages: ["ko-KR", "en-US"], handler: VNImageRequestHandler(cgImage: cg, options: [:]))
+        do {
+            let langs = try VNRecognizeTextRequest().supportedRecognitionLanguages()
+            log.append("옛 방식 지원 언어: \(langs.count)개, ko-KR \(langs.contains("ko-KR"))")
+        } catch { log.append("옛 방식 지원 언어 오류: \(error)") }
+        if #available(iOS 18.0, *) {
+            for (name, langs) in [("새 방식·ko+en", [Locale.Language(identifier: "ko-KR"), Locale.Language(identifier: "en-US")]),
+                                  ("새 방식·기본 언어", [])] {
+                var req = RecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                if !langs.isEmpty { req.recognitionLanguages = langs }
+                req.minimumTextHeightFraction = 0.01
+                do {
+                    guard let gray else { continue }
+                    let obs = try await req.perform(on: gray, orientation: .up)
+                    log.append("\(name)·밝기 버퍼: \(obs.count)줄 \(obs.compactMap { $0.topCandidates(1).first?.string })")
+                } catch { log.append("\(name)·밝기 버퍼: 오류 \(error)") }
+            }
+        }
+        try? log.joined(separator: "\n").write(to: out.appending(path: "log.txt"), atomically: true, encoding: .utf8)
     }
 
     /// `-RoomScanExportProbe <UUID>`: 저장된 room.json(CapturedRoom)을 여러 방식으로 다시 내보내

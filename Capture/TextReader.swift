@@ -87,6 +87,12 @@ nonisolated enum TextReader {
     struct Output: Sendable {
         var sightings: [TextSighting]
         var ms: Double
+        /// 신뢰도를 넘은 인식 줄 수 · 그중 제품 글자가 든 줄 · 위치(깊이)를 못 잡아 버린 제품 글자 수
+        var lines = 0
+        var productLines = 0
+        var noPosition = 0
+        /// Vision 오류(있으면). 글자 내용은 들어 있지 않다
+        var error: String?
     }
 
     /// Vision 인식 신뢰도가 이보다 낮은 줄은 버린다
@@ -105,7 +111,8 @@ nonisolated enum TextReader {
         request.recognitionLanguages = ["ko-KR", "en-US"]
         request.minimumTextHeight = minimumTextHeight
         let handler = VNImageRequestHandler(cvPixelBuffer: input.luma, orientation: orientation.cgOrientation, options: [:])
-        try? handler.perform([request])
+        var failure: String?
+        do { try handler.perform([request]) } catch { failure = String(describing: error) }
 
         let depthConfidence = UInt8(ARConfidenceLevel.medium.rawValue)
         let depth = input.depth, confidence = input.confidence, width = input.depthSize.x
@@ -117,15 +124,21 @@ nonisolated enum TextReader {
         }
 
         var out: [TextSighting] = []
+        var lines = 0, productLines = 0, noPosition = 0
         for observation in request.results ?? [] {
             guard let top = observation.topCandidates(1).first, top.confidence >= Self.minConfidence else { continue }
+            lines += 1
             let found = ProductText.classify(top.string)
             guard !found.isEmpty else { continue }
+            productLines += 1
             let box = observation.boundingBox
             let uv = TextGeometry.sensorPoint(vision: SIMD2(Float(box.midX), Float(box.midY)), orientation: orientation)
             guard let world = TextGeometry.worldPoint(sensor: uv, depthSize: input.depthSize, depth: depthAt,
                                                       imageIntrinsics: input.intrinsics, imageSize: input.imageSize,
-                                                      cameraToWorld: input.cameraTransform) else { continue }
+                                                      cameraToWorld: input.cameraTransform) else {
+                noPosition += found.count
+                continue
+            }
             for f in found {
                 out.append(TextSighting(text: f.text, kind: f.kind, confidence: top.confidence,
                                         position: world, time: input.time))
@@ -133,7 +146,8 @@ nonisolated enum TextReader {
         }
         let elapsed = clock.now - start
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-        return Output(sightings: out, ms: ms)
+        return Output(sightings: out, ms: ms, lines: lines, productLines: productLines,
+                      noPosition: noPosition, error: failure)
     }
 }
 

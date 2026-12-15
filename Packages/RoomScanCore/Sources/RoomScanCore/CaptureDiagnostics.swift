@@ -141,6 +141,13 @@ nonisolated public struct CaptureDiagnostics: Codable, Sendable, Equatable {
     /// 읽은 제품 글자 수(저장 전, 가전 밖 글자 포함) · 저장한 수(가전 위)
     public var textSightingsRead: Int?
     public var textSightingsKept: Int?
+    /// 단계별 수(글자 내용은 남기지 않는다): 인식한 줄 · 그중 제품 글자가 든 줄 · 깊이로 위치를 못 잡아 버린 제품 글자 ·
+    /// 인식 오류. iOS 27 기기에서 제품 글자가 0개였을 때 어느 단계에서 빠지는지 보려고 둔다. 예전 파일에는 없다
+    public var textLines: Int?
+    public var textProductLines: Int?
+    public var textNoPosition: Int?
+    public var textErrors: Int?
+    public var textLastError: String?
 
     // 가전 둘레 촘촘한 점. 예전 파일에는 없다
     /// 스캔 끝의 압축 복셀(m). 1cm보다 크면 가전 밖은 그만큼 성기다

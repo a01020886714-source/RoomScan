@@ -526,6 +526,11 @@ private struct ScanInfoSheet: View {
                     if let n = d.textReads {
                         row("글자 읽기", "\(n)회 · 제품 글자 \(d.textSightingsRead ?? 0)개 중 가전 위 \(d.textSightingsKept ?? 0)개")
                         if let t = d.textReadMs { row("글자 읽기 시간", t.compact) }
+                        if let lines = d.textLines {
+                            row("글자 단계", "인식 줄 \(lines) · 제품 글자 줄 \(d.textProductLines ?? 0) · 위치 못 잡음 \(d.textNoPosition ?? 0)"
+                                + (d.textErrors.map { " · 오류 \($0)" } ?? ""))
+                        }
+                        if let e = d.textLastError { row("글자 읽기 오류", e) }
                     }
                     if let loaded = d.detectorLoaded {
                         row("물체 인식", loaded ? "\(d.detectReads ?? 0)회 · 집 물건 \(d.detectSightings ?? 0)개" : "모델 없음(건너뜀)")

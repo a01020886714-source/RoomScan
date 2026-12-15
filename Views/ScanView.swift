@@ -214,6 +214,10 @@ private struct DiagnosticsPanel<Model: ScanLiveModel>: View {
             Text("구성 \(d.configurationAfterRoomPlanStart ?? "확인 전")")
             if d.depthAugmentationApplied { Text("RoomPlan 구성에 sceneDepth 재적용함") }
             Text("깊이 \(d.depthResolution ?? "-") · 영상 \(d.imageResolution ?? "-")")
+            if let n = d.textReads {
+                Text("글자 \(n)회 · 줄 \(d.textLines ?? 0) · 제품 \(d.textProductLines ?? 0) · 위치X \(d.textNoPosition ?? 0)"
+                     + (d.textErrors.map { " · 오류 \($0)" } ?? ""))
+            }
             if let p = d.processingMs { Text("처리 \(p.compact)") }
             if let t = d.mainTickMs { Text("메인 틱 p95 \(String(format: "%.2f", t.p95))ms") }
             if let a = d.angularSpeedDegPerSec { Text(String(format: "회전 p50 %.0f · p95 %.0f · max %.0f °/s", a.p50, a.p95, a.max)) }
