@@ -95,6 +95,30 @@ struct ObjectDetectionTests {
         #expect(message.contains("물체 인식 오븐 2회"))
     }
 
+    @Test("실측 B311A866: 장 앞면으로 나눈 칸을 냉장고로 여러 번 보면 가전 후보. 크기가 안 맞거나 들어간 공간이면 아님")
+    func cabinetPartBecomesCandidate() throws {
+        func part(_ id: String, category: String = "storage", size: SIMD3<Float>) -> LayeredObject {
+            var t = matrix_identity_float4x4
+            t.columns.3 = SIMD4(0, size.y / 2, 0, 1)
+            return LayeredObject(id: id, source: .cabinet, category: category, layer: .review,
+                                 reason: "장 앞면 칸", transform: t, dimensions: size)
+        }
+        let fridge = Array(repeating: seen("refrigerator", at: SIMD3(0, 1.0, 0.31)), count: 3)
+        let tall = ObjectEvidence.annotate([part("cabinet:1-1", size: SIMD3(1.22, 2.0, 0.6))],
+                                           text: [], detections: fridge, points: [], floorHeight: 0)
+        let h = try #require(tall[0].applianceHint)
+        #expect(h.reasons == [.detector] && h.strength == .medium && h.guess == "refrigerator")
+        // 냉장고라기엔 낮은 칸(서랍장)
+        let low = ObjectEvidence.annotate([part("cabinet:1-2", size: SIMD3(1.2, 0.8, 0.6))],
+                                          text: [], detections: fridge.map { var s = $0; s.position.y = 0.4; return s },
+                                          points: [], floorHeight: 0)
+        #expect(low[0].applianceHint == nil)
+        let space = ObjectEvidence.annotate([part("cabinet:1-3", category: LayeredObject.spaceCategory, size: SIMD3(0.6, 1.5, 0.5))],
+                                            text: [], detections: fridge.map { var s = $0; s.position.y = 0.75; return s },
+                                            points: [], floorHeight: 0)
+        #expect(space[0].applianceHint == nil)
+    }
+
     @Test("저장·읽기: detections.json이 스캔과 같이 남고 다시 읽힌다")
     func storeRoundTrip() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "det-\(UUID().uuidString)")

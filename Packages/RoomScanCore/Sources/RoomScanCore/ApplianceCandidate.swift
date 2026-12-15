@@ -92,6 +92,16 @@ nonisolated public enum ApplianceCandidate {
         }
         let appliances = objects.filter(\.isAppliance)
         return objects.map { obj in
+            // 장 앞면으로 나눈 칸(`CabinetFront`)은 글자를 받지 않지만, 탐지기가 여러 번 가전으로 본 칸이면 후보로 올린다.
+            // 실측(13 Pro 부엌 B311A866): RoomPlan 수납장으로 잡힌 냉장고가 칸으로 나뉜 뒤 탐지 냉장고 3/3인데 후보가 없었다
+            if obj.source == .cabinet, !obj.isSpace, obj.applianceHint == nil, let det = obj.detected, det.isConfirmed,
+               det.kind == .appliance, det.label != "tvmonitor",
+               let entry = ObjectDetection.labels[det.label], entry.fits(obj.dimensions),
+               entry.extent.contains(obj.dimensions.y) { // 칸 높이도 그 가전 크기(넓고 낮은 서랍장을 냉장고로 보지 않게)
+                var u = obj
+                u.applianceHint = detectorHint(det, text: nil, for: obj, points: points, floorHeight: floorHeight, options: o)
+                return u
+            }
             guard ProductText.carriesText(obj), !obj.isAppliance else { return obj }
             var u = obj
             let textHint = byOwner[obj.id].flatMap {
