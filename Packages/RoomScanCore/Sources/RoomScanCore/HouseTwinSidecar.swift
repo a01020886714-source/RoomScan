@@ -163,9 +163,11 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         public var scannedMM: Millimeters
         /// 파인 곳·다른 색 앞면·상판 높이·옆 틈(칸 로컬 x, 바닥에서 높이, m)
         public var info: CabinetInfo
+        /// 냉장고·오븐 등으로 짐작한 가전 후보의 설치 칸(가전과 같은 방법으로 잼). 아니면 null
+        public var slot: ApplianceSlot? = nil
 
         enum CodingKeys: String, CodingKey {
-            case id, kind, userCategory, guess, hideRequested, center, yawDegrees, box, depthKnown, info
+            case id, kind, userCategory, guess, hideRequested, center, yawDegrees, box, depthKnown, info, slot
             case scannedMM = "scanned_mm"
         }
 
@@ -182,6 +184,7 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
             try c.encode(depthKnown, forKey: .depthKnown)
             try c.encode(scannedMM, forKey: .scannedMM)
             try c.encode(info, forKey: .info)
+            try c.encode(slot, forKey: .slot)
         }
     }
 
@@ -381,11 +384,15 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
                                yawDegrees: atan2(-t.columns.0.z, t.columns.0.x) * 180 / .pi, box: obj.dimensions,
                                depthKnown: depthKnown,
                                scannedMM: Millimeters(meters: obj.dimensions.x, obj.dimensions.y, depthKnown ? obj.dimensions.z : nil),
-                               info: info)
+                               info: info, slot: obj.isAppliance ? nil : obj.slot)
             }
         for obj in objects {
             guard let hint = obj.applianceHint, obj.userCategory == nil else { continue }
             unknowns.append(Unknown(kind: .applianceCandidate, target: obj.id, message: Self.candidateMessage(obj, hint)))
+            if !obj.isAppliance, let kind = obj.slotKind, let slot = obj.slot,
+               let message = Self.slotMessage(name: ObjectLayering.koreanName(kind) + " 후보", slot: slot) {
+                unknowns.append(Unknown(kind: .applianceOpening, target: obj.id, message: message))
+            }
         }
 
         let wallItems = walls.map { w in

@@ -108,7 +108,7 @@ enum DebugLaunchOptions {
                         ApplianceFront.annotate(file.all, points: loaded.points, floorHeight: file.floorHeight),
                         points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight),
                     text: loaded.textSightings, detections: loaded.detections,
-                    points: loaded.points, floorHeight: file.floorHeight)
+                    points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight)
                 let ev = ResultModel.evidence(points: loaded.points, structure: loaded.structure)
                 var alignment = loaded.metadata.alignment
                 if alignment?.surfaceOffset == nil, !loaded.points.isEmpty {

@@ -128,4 +128,38 @@ struct ApplianceSlotTests {
         #expect(json.contains("\"slot\"") && json.contains("\"atMost\""))
         #expect(try HouseTwinSidecar.decoder.decode(HouseTwinSidecar.self, from: Data(json.utf8)) == s)
     }
+
+    @Test("실측 B311A866: RoomPlan이 수납장으로 잡아 장 칸이 된 냉장고 후보도 설치 칸을 재고 하우스트윈 파일 장 칸에 싣는다")
+    func candidateSlot() throws {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0, 1, 0.3, 1)
+        var part = LayeredObject(id: "cabinet:1-1", source: .cabinet, category: "storage", layer: .review,
+                                 reason: "장 앞면 칸", transform: t, dimensions: SIMD3(1.22, 2.0, 0.6),
+                                 front: front(0.99, 1.99, bottom: 0))
+        part.cabinet = CabinetInfo(run: 1, index: 1, runWidth: 1.22, depth: nil, parts: [], counterHeight: nil, gaps: [])
+        // 짐작 없는 장 칸은 설치 칸을 재지 않는다
+        #expect(part.slotKind == nil && part.slot == nil)
+        part.applianceHint = ApplianceHint(reasons: [.detector], strength: .medium, texts: [], guess: "refrigerator", front: nil)
+        var top = Face(side: .top, setback: 0.196, gap: 0.11, points: 900)
+        top.narrowestGap = 0
+        part.opening = opening([top], width: nil, height: 2.10)
+        #expect(part.slotKind == "refrigerator")
+        let slot = try #require(part.slot)
+        #expect(slot.width.certainty == .atLeast && abs(slot.width.value - 0.99) < 1e-5)
+        #expect(slot.height.certainty == .range && slot.depth == nil && slot.needsMeasure)
+        // 사용자가 다른 종류를 고르면 짐작은 쓰지 않는다
+        var chosen = part
+        chosen.userCategory = "waterPurifier"
+        #expect(chosen.slotKind == nil)
+
+        let s = HouseTwinSidecar.make(scan: .init(id: UUID(), createdAt: Date(timeIntervalSince1970: 0), appVersion: "1"),
+                                      objects: [part], walls: [], floorHeight: 0, levels: nil,
+                                      alignment: nil, hasPoints: true)
+        #expect(s.appliances.isEmpty)
+        #expect(s.cabinets.first?.slot == slot && s.cabinets.first?.guess == "refrigerator")
+        let message = try #require(s.unknowns.first { $0.kind == .applianceOpening && $0.target == part.id }?.message)
+        #expect(message.hasPrefix("냉장고 후보") && message.contains("가로 99cm 이상"))
+        let json = try HouseTwinSidecar.encoder.encode(s)
+        #expect(try HouseTwinSidecar.decoder.decode(HouseTwinSidecar.self, from: json) == s)
+    }
 }

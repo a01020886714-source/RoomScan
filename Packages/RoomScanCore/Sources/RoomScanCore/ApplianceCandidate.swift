@@ -121,6 +121,42 @@ nonisolated public enum ApplianceCandidate {
         }
     }
 
+    /// 냉장고·오븐처럼 앞면이 보이는 가전으로 짐작한 후보도 가전과 같은 방법으로 앞면·장 입구·자리 깊이를 잰다.
+    /// 후보는 근거(글자·탐지)를 붙인 뒤에야 알 수 있어, 가전 측정(`ApplianceFront`·`ApplianceBay`) 다음에 따로 잰다
+    public static func measureSlots(_ objects: [LayeredObject], points: [ScanPoint], structure: [StructurePrimitive],
+                                    floorHeight: Float?, bayOptions: ApplianceBay.Options = .init()) -> [LayeredObject] {
+        guard !points.isEmpty, objects.contains(where: { !$0.isAppliance && $0.slotKind != nil }) else { return objects }
+        let walls = ApplianceBay.numberedWalls(structure)
+        let boxes = structure.filter { $0.kind == .object }
+            .map { ($0.transform.inverse, $0.dimensions * 0.5 + bayOptions.objectMargin) }
+        return objects.map { o in
+            guard !o.isAppliance, o.slotKind != nil else { return o }
+            var u = o
+            u.front = ApplianceFront.measure(o, points: points, floorHeight: floorHeight)
+            // 후보 상자가 장 한 줄 전체면 앞면도 장 전체로 잡힌다(실측 93DE710F: 식기세척기 후보 앞면 330×161) → 재지 않음
+            guard let f = u.front, let kind = o.slotKind, plausibleFront(f, kind: kind) else {
+                u.front = nil; u.opening = nil; u.bay = nil; return u
+            }
+            u.opening = ApplianceOpening.measure(u, points: points, floorHeight: floorHeight)
+            u.bay = walls.isEmpty ? nil
+                : ApplianceBay.measure(u, points: points, walls: walls, boxes: boxes, floorHeight: floorHeight, options: bayOptions)
+            return u
+        }
+    }
+
+    /// 가전 후보 앞면으로 볼 수 있는 가로·높이(m). 이 밖이면 가전 하나의 앞면이 아니다
+    static let frontSizes: [String: (width: ClosedRange<Float>, height: ClosedRange<Float>)] = [
+        "refrigerator": (0.45...1.3, 1.0...2.4),
+        "oven": (0.35...1.0, 0.3...1.0),
+        "dishwasher": (0.4...0.7, 0.6...0.95),
+        "washerDryer": (0.5...0.8, 0.6...2.0),
+    ]
+
+    static func plausibleFront(_ f: FrontMeasure, kind: String) -> Bool {
+        guard let r = frontSizes[kind] else { return false }
+        return r.width.contains(f.width) && r.height.contains(f.height)
+    }
+
     static func hint(for obj: LayeredObject, sightings: [TextSighting], points: [ScanPoint],
                      floorHeight: Float?, options o: Options) -> ApplianceHint? {
         // 소형 가전 브랜드(밥솥 등)는 빌트인 가전 근거가 아니다

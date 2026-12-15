@@ -150,7 +150,8 @@ struct RobustnessProbeTests {
     func slots() throws {
         let root = URL(filePath: ProcessInfo.processInfo.environment["ROOMSCAN_SLOTS"]!, directoryHint: .isDirectory)
         let store = ScanStore(root: root)
-        let isFront = { (o: LayeredObject) in o.isAppliance && ApplianceFront.frontCategories.contains(o.kind) }
+        // 가전과 가전 후보(냉장고로 짐작한 장 칸 등) 모두. 지금 코드로 처음부터 다시 나눈 뒤 상자를 바꿔 다시 잰다
+        let isFront = { (o: LayeredObject) in o.slotKind != nil }
         let edits: [Edit] = [
             ("그대로", { $0 }),
             ("옆 +3cm", { Self.each($0, where: isFront) { [Self.moved($0, local: SIMD3(0.03, 0, 0))] } }),
@@ -167,12 +168,27 @@ struct RobustnessProbeTests {
         for meta in store.list() {
             let loaded = try store.load(id: meta.id)
             guard let file = loaded.objects, !loaded.points.isEmpty else { continue }
-            func run(_ objs: [LayeredObject]) -> [LayeredObject] {
-                ApplianceBay.annotate(ApplianceFront.annotate(objs, points: loaded.points, floorHeight: file.floorHeight),
-                                      points: loaded.points, structure: loaded.structure, floorHeight: file.floorHeight)
-                    .filter(isFront)
+            let floor = file.floorHeight
+            func measure(_ objs: [LayeredObject]) -> [LayeredObject] {
+                let cleared = objs.map { o -> LayeredObject in
+                    guard isFront(o) else { return o }
+                    var u = o; u.front = nil; u.opening = nil; u.bay = nil; return u
+                }
+                return ApplianceCandidate.measureSlots(
+                    ApplianceBay.annotate(ApplianceFront.annotate(cleared, points: loaded.points, floorHeight: floor),
+                                          points: loaded.points, structure: loaded.structure, floorHeight: floor),
+                    points: loaded.points, structure: loaded.structure, floorHeight: floor)
             }
-            let base = run(file.all)
+            let rules = CabinetFront.split(
+                ObjectLayering.classify(structure: loaded.structure, clusters: meta.clusters, floorHeight: floor),
+                points: loaded.points, structure: loaded.structure, floorHeight: floor)
+            let all = ObjectEvidence.annotate(
+                ApplianceBay.annotate(ApplianceFront.annotate(rules, points: loaded.points, floorHeight: floor),
+                                      points: loaded.points, structure: loaded.structure, floorHeight: floor),
+                text: loaded.textSightings, detections: loaded.detections,
+                points: loaded.points, structure: loaded.structure, floorHeight: floor)
+            func run(_ objs: [LayeredObject]) -> [LayeredObject] { measure(objs).filter(isFront) }
+            let base = run(all)
             // `ROOMSCAN_SLOT_DUMP=<폴더>`: 가전 앞면 둘레 점을 앞면 기준 좌표(x 오른쪽, y 위, z 방 쪽)로 남긴다
             if let dir = ProcessInfo.processInfo.environment["ROOMSCAN_SLOT_DUMP"] {
                 for o in base {
@@ -194,9 +210,9 @@ struct RobustnessProbeTests {
                 }
             }
             for (k, o) in base.enumerated() {
-                var line = "[slot] \(meta.id.uuidString.prefix(8)) \(o.kind) \(Self.slotLine(o))"
+                var line = "[slot] \(meta.id.uuidString.prefix(8)) \(o.isAppliance ? o.kind : "후보:" + (o.slotKind ?? "")) \(Self.slotLine(o))"
                 for (title, edit) in edits.dropFirst() where ProcessInfo.processInfo.environment["ROOMSCAN_SLOT_DUMP"] == nil {
-                    let other = run(edit(file.all))
+                    let other = run(edit(all))
                     guard k < other.count else { continue }
                     let a = o.slot, b = other[k].slot
                     func d(_ x: ApplianceSlot.Size?, _ y: ApplianceSlot.Size?) -> Bool {

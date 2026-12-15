@@ -677,7 +677,8 @@ final class ScanCaptureController {
         let text = ProductText.keepOnAppliances(sightings, objects: classified)
         // 글자 → 물체 탐지 → 가전 후보(빌트인 오븐을 수납장으로 본 경우 등)
         let objects = ObjectEvidence.annotate(classified, text: text, detections: detections,
-                                              points: analysis.points, floorHeight: analysis.floorHeight)
+                                              points: analysis.points, structure: structure,
+                                              floorHeight: analysis.floorHeight)
         return (objects, text)
     }
 

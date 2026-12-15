@@ -147,7 +147,7 @@ final class ResultModel {
             let file = ObjectLayerFile(floorHeight: a.floorHeight,
                                        objects: ObjectEvidence.annotate(
                                            fronted, text: loaded.textSightings, detections: loaded.detections,
-                                           points: a.points, floorHeight: a.floorHeight))
+                                           points: a.points, structure: loaded.structure, floorHeight: a.floorHeight))
             do {
                 metadata = try store.updateAnalysis(id: id, points: a.points, metadata: metadata, objects: file)
                 return Loaded(metadata: metadata,
@@ -180,7 +180,7 @@ final class ResultModel {
         let file = ObjectLayerFile(floorHeight: floor,
                                    objects: ObjectEvidence.annotate(
                                        fronted, text: loaded.textSightings, detections: loaded.detections,
-                                       points: loaded.points, floorHeight: floor))
+                                       points: loaded.points, structure: loaded.structure, floorHeight: floor))
         if canWrite, loaded.objects != file {
             do {
                 metadata = try store.saveObjects(file, for: id)

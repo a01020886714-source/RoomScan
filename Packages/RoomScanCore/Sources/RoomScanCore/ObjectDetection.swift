@@ -169,13 +169,15 @@ nonisolated public enum ObjectDetection {
 }
 
 nonisolated public enum ObjectEvidence {
-    /// 물체 근거를 한 번에 붙인다: 제품 글자 → 물체 탐지 → 가전 후보(글자·탐지·어두운 앞면).
+    /// 물체 근거를 한 번에 붙인다: 제품 글자 → 물체 탐지 → 가전 후보(글자·탐지·어두운 앞면) → 후보 설치 칸.
     /// 스캔 저장·결과 화면·디버그 확인이 같은 순서를 쓰도록 한 곳에 둔다.
+    /// `structure`(벽)가 없으면 후보의 자리 깊이는 재지 않는다.
     public static func annotate(_ objects: [LayeredObject], text: [TextSighting], detections: [ObjectSighting],
-                                points: [ScanPoint], floorHeight: Float?) -> [LayeredObject] {
+                                points: [ScanPoint], structure: [StructurePrimitive] = [], floorHeight: Float?) -> [LayeredObject] {
         let read = ProductText.annotate(objects, sightings: text)
         let detected = ObjectDetection.annotate(read, sightings: detections)
-        return CabinetFront.strengthen(
+        let candidates = CabinetFront.strengthen(
             ApplianceCandidate.annotate(detected, sightings: text, points: points, floorHeight: floorHeight))
+        return ApplianceCandidate.measureSlots(candidates, points: points, structure: structure, floorHeight: floorHeight)
     }
 }

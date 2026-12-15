@@ -148,9 +148,17 @@ nonisolated public extension ApplianceSlot {
 }
 
 nonisolated public extension LayeredObject {
-    /// 가전 설치 칸(앞면을 잰 가전만). 저장하지 않고 앞면·장 입구·자리 깊이에서 매번 만든다
+    /// 설치 칸을 잴 가전 종류: 앞면이 보이는 가전, 또는 그런 가전으로 짐작한 가전 후보(RoomPlan이 수납장으로 잡은 냉장고 등)
+    var slotKind: String? {
+        if isAppliance { return ApplianceFront.frontCategories.contains(kind) ? kind : nil }
+        guard userCategory == nil, let guess = applianceHint?.guess,
+              ApplianceFront.frontCategories.contains(guess) else { return nil }
+        return guess
+    }
+
+    /// 가전 설치 칸(앞면을 잰 가전·가전 후보만). 저장하지 않고 앞면·장 입구·자리 깊이에서 매번 만든다
     var slot: ApplianceSlot? {
-        guard isAppliance, ApplianceFront.frontCategories.contains(kind) else { return nil }
+        guard let kind = slotKind else { return nil }
         return ApplianceSlot(front: front, opening: opening, bay: bay, kind: kind)
     }
 }
