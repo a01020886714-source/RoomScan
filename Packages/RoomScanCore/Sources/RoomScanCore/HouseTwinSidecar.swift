@@ -251,6 +251,44 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
     public var cabinets: [Cabinet]
     public var walls: [Wall]
     public var unknowns: [Unknown]
+    /// 맞붙은 RoomPlan 상자 묶음(ㄱ자 상판, 한 줄로 선 위 장 등). 하우스트윈은 물체 하나를 상자 하나로 읽으므로
+    /// 판정은 상자마다 하고, 화면에서 한 장으로 그리거나 함께 옮길 때 쓴다. 옛 파일에는 없다
+    public var joinedGroups: [JoinedGroup]?
+    /// 내보낼 때 RoomPlan.usdz 상자를 room.json과 다르게 바꾼 것. 값마다 근거(`source`)를 남긴다. 옛 파일에는 없다
+    public var adjustments: [Adjustment]?
+
+    public struct JoinedGroup: Codable, Sendable, Equatable {
+        public enum Band: String, Codable, Sendable {
+            /// 바닥에 선 낮은 장(하부장·식탁 옆 상판)
+            case lower
+            /// 바닥에 선 키 큰 장·가전
+            case tall
+            /// 바닥에서 떠 있는 위 장
+            case upper
+        }
+        public var band: Band
+        /// RoomPlan.usdz 물체 UUID(`customData.UUID`)
+        public var ids: [UUID]
+        /// 묶음 윗면 높이(바닥 기준 m). 하부장 묶음에서 LiDAR로 상판을 잰 때만
+        public var topAboveFloor: Float?
+    }
+
+    public struct Adjustment: Codable, Sendable, Equatable {
+        public enum Source: String, Codable, Sendable {
+            /// LiDAR로 잰 값으로 바꿈
+            case lidar
+            /// 근거가 약한 추정(사진·이어진 앞면 등). 고객 실측 대상
+            case estimated
+        }
+        /// RoomPlan.usdz 물체 UUID
+        public var id: UUID
+        /// `top`(바닥에서 윗면), `width`, `depth`, `y`(위아래로 옮긴 m)
+        public var field: String
+        public var from: Float
+        public var to: Float
+        public var source: Source
+        public var reason: String
+    }
 
     public struct Options: Sendable {
         /// 이보다 못 본 구간이 길면 '일부 못 봄'
@@ -426,7 +464,8 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
 
         return HouseTwinSidecar(scan: scan, floorHeight: floorHeight, ceilingAboveFloor: ceiling,
                                 ceilingFromPoints: levels?.ceilingFromPoints ?? false, alignment: alignment,
-                                appliances: appliances, cabinets: cabinets, walls: wallItems, unknowns: unknowns)
+                                appliances: appliances, cabinets: cabinets, walls: wallItems, unknowns: unknowns,
+                                joinedGroups: joinedGroups(objects: objects, floorHeight: floorHeight), adjustments: [])
     }
 
     /// 설치 칸 가로·높이 중 실측이 아닌 값 안내(깊이는 `applianceDepth`에 적는다). 모두 실측이면 nil
@@ -467,4 +506,144 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
         d.dateDecodingStrategy = .iso8601
         return d
     }()
+}
+
+// MARK: - 맞붙은 상자 묶음과 상판 높이 맞추기
+
+nonisolated extension HouseTwinSidecar {
+    /// 묶음으로 볼 RoomPlan 종류: 장 몸통과 장에 끼워 넣는 가전. 개수대·레인지는 상판 위에 놓인 것이라 뺀다
+    static let carcassCategories: Set<String> = ["storage", "refrigerator", "oven", "dishwasher", "washerDryer"]
+    /// 평면에서 이 안으로 가까우면 맞붙은 것
+    static let touchGap: Float = 0.03
+    /// 바닥에서 이보다 낮게 시작하면 바닥에 선 장
+    static let floorStanding: Float = 0.25
+    /// 바닥에서 이보다 높게 시작하면 위 장
+    static let upperBottom: Float = 1.0
+    /// 하부장 윗면이 이보다 높으면 키 큰 장
+    static let tallTop: Float = 1.3
+    /// 하부장끼리 윗면 차이가 이 안이어야 한 상판
+    static let counterStep: Float = 0.05
+
+    /// 평면 네 꼭짓점(x, z)
+    static func footprint(_ t: simd_float4x4, _ d: SIMD3<Float>) -> [SIMD2<Float>] {
+        let ax = SIMD2(t.columns.0.x, t.columns.0.z), az = SIMD2(t.columns.2.x, t.columns.2.z)
+        let c = SIMD2(t.columns.3.x, t.columns.3.z)
+        return [(-1, -1), (1, -1), (1, 1), (-1, 1)].map { sx, sz in
+            c + ax * (Float(sx) * d.x / 2) + az * (Float(sz) * d.z / 2)
+        }
+    }
+
+    /// 두 볼록 사각형 사이 거리. 겹치면 0
+    static func distance(_ a: [SIMD2<Float>], _ b: [SIMD2<Float>]) -> Float {
+        func inside(_ p: SIMD2<Float>, _ poly: [SIMD2<Float>]) -> Bool {
+            var sign: Float = 0
+            for i in poly.indices {
+                let e = poly[(i + 1) % poly.count] - poly[i], v = p - poly[i]
+                let cross = e.x * v.y - e.y * v.x
+                if cross != 0 {
+                    if sign == 0 { sign = cross } else if sign * cross < 0 { return false }
+                }
+            }
+            return true
+        }
+        func segment(_ p: SIMD2<Float>, _ s0: SIMD2<Float>, _ s1: SIMD2<Float>) -> Float {
+            let e = s1 - s0, l = simd_length_squared(e)
+            let t = l > 0 ? min(max(simd_dot(p - s0, e) / l, 0), 1) : 0
+            return simd_distance(p, s0 + e * t)
+        }
+        if (b.count >= 3 && a.contains { inside($0, b) }) || (a.count >= 3 && b.contains { inside($0, a) }) { return 0 }
+        var best = Float.greatestFiniteMagnitude
+        for p in a { for i in b.indices { best = min(best, segment(p, b[i], b[(i + 1) % b.count])) } }
+        for p in b { for i in a.indices { best = min(best, segment(p, a[i], a[(i + 1) % a.count])) } }
+        return best
+    }
+
+    /// RoomPlan.usdz에 들어가는 장·가전 상자 중 맞붙은 것끼리 묶는다(2개 이상인 묶음만).
+    /// 하부장 묶음의 윗면은 묶음 안 장에서 LiDAR로 잰 상판 높이(가운데 값)로 둔다.
+    public static func joinedGroups(objects: [LayeredObject], floorHeight: Float?) -> [JoinedGroup] {
+        let boxes = objects.filter { o in
+            o.source == .roomPlan && carcassCategories.contains(o.category) && !(o.layer == .temporary && !o.isAppliance)
+        }.compactMap { o -> (obj: LayeredObject, id: UUID)? in
+            UUID(uuidString: String(o.id.dropFirst("roomplan:".count))).map { (o, $0) }
+        }
+        guard boxes.count >= 2 else { return [] }
+        let floor = floorHeight ?? boxes.map { $0.obj.transform.columns.3.y - $0.obj.dimensions.y / 2 }.min()!
+        let info = boxes.map { b -> (band: JoinedGroup.Band?, top: Float, shape: [SIMD2<Float>]) in
+            let t = b.obj.transform, d = b.obj.dimensions
+            let bottom = t.columns.3.y - d.y / 2 - floor, top = t.columns.3.y + d.y / 2 - floor
+            let band: JoinedGroup.Band? = bottom < floorStanding ? (top < tallTop ? .lower : .tall)
+                : bottom >= upperBottom ? .upper : nil
+            return (band, top, footprint(t, d))
+        }
+        var parent = Array(boxes.indices)
+        func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
+        for i in boxes.indices { for j in boxes.indices where j > i {
+            guard let band = info[i].band, band == info[j].band else { continue }
+            if band == .lower, abs(info[i].top - info[j].top) > counterStep { continue }
+            if distance(info[i].shape, info[j].shape) <= touchGap { parent[root(j)] = root(i) }
+        } }
+        var members: [Int: [Int]] = [:]
+        for i in boxes.indices where info[i].band != nil { members[root(i), default: []].append(i) }
+        return members.values.filter { $0.count >= 2 }.sorted { $0[0] < $1[0] }.map { idx in
+            let band = info[idx[0]].band!
+            let counters = idx.compactMap { boxes[$0].obj.cabinet?.counterHeight }.sorted()
+            let top = band == .lower && !counters.isEmpty ? counters[counters.count / 2] : nil
+            return JoinedGroup(band: band, ids: idx.map { boxes[$0].id }, topAboveFloor: top)
+        }
+    }
+
+    /// RoomPlan room.json(CapturedRoom JSON)에서 하부장 묶음 윗면을 LiDAR 상판 높이로 맞춘다.
+    /// 바닥에 선 장만, 지금 윗면과 `maxChange` 안으로 차이 날 때만 높이를 바꾸고(바닥은 그대로),
+    /// 그 장 위에 놓인 개수대·레인지는 같은 만큼 위아래로 옮긴다. 바닥은 RoomPlan 벽 아래 끝(하우스트윈 변환기와 같은 기준).
+    public static func levelCounters(roomJSON data: Data, groups: [JoinedGroup],
+                                     maxChange: Float = 0.06) throws -> (data: Data, adjustments: [Adjustment]) {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var objects = root["objects"] as? [[String: Any]] else { return (data, []) }
+        func num(_ v: Any?) -> [Float]? { (v as? [Any])?.compactMap { ($0 as? NSNumber)?.floatValue } }
+        let wallBottoms = (root["walls"] as? [[String: Any]] ?? []).compactMap { w -> Float? in
+            guard let t = num(w["transform"]), t.count == 16, let d = num(w["dimensions"]), d.count == 3 else { return nil }
+            return t[13] - d[1] / 2
+        }
+        guard let floor = wallBottoms.min() else { return (data, []) }
+        var index: [UUID: Int] = [:]
+        for (i, o) in objects.enumerated() {
+            if let s = o["identifier"] as? String, let id = UUID(uuidString: s) { index[id] = i }
+        }
+        var adjustments: [Adjustment] = []
+        var raised: [(shape: [SIMD2<Float>], delta: Float)] = []
+        for g in groups where g.band == .lower {
+            guard let target = g.topAboveFloor else { continue }
+            for id in g.ids {
+                guard let i = index[id], var t = num(objects[i]["transform"]), t.count == 16,
+                      var d = num(objects[i]["dimensions"]), d.count == 3 else { continue }
+                let bottom = t[13] - d[1] / 2, top = t[13] + d[1] / 2 - floor
+                guard abs(bottom - floor) <= floorStanding, abs(top - target) <= maxChange, abs(top - target) >= 0.002
+                else { continue }
+                let newTop = floor + target
+                d[1] = newTop - bottom
+                t[13] = bottom + d[1] / 2
+                objects[i]["dimensions"] = d.map { Double($0) }
+                objects[i]["transform"] = t.map { Double($0) }
+                adjustments.append(Adjustment(id: id, field: "top", from: top, to: target, source: .lidar,
+                                              reason: "맞붙은 상판 높이를 LiDAR로 잰 상판 높이로 맞춤"))
+                let m = simd_float4x4(columns: (SIMD4(t[0], t[1], t[2], t[3]), SIMD4(t[4], t[5], t[6], t[7]),
+                                                SIMD4(t[8], t[9], t[10], t[11]), SIMD4(t[12], t[13], t[14], t[15])))
+                raised.append((footprint(m, SIMD3(d[0], d[1], d[2])), target - top))
+            }
+        }
+        for (i, o) in objects.enumerated() {
+            guard let cat = (o["category"] as? [String: Any])?.keys.first, cat == "sink" || cat == "stove",
+                  let s = o["identifier"] as? String, let id = UUID(uuidString: s),
+                  var t = num(o["transform"]), t.count == 16 else { continue }
+            let c = [SIMD2(t[12], t[14])]
+            guard let host = raised.first(where: { distance(c, $0.shape) == 0 }) else { continue }
+            t[13] += host.delta
+            objects[i]["transform"] = t.map { Double($0) }
+            adjustments.append(Adjustment(id: id, field: "y", from: 0, to: host.delta, source: .lidar,
+                                          reason: "아래 상판 높이를 맞춘 만큼 옮김"))
+        }
+        guard !adjustments.isEmpty else { return (data, []) }
+        root["objects"] = objects
+        return (try JSONSerialization.data(withJSONObject: root), adjustments)
+    }
 }

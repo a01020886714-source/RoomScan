@@ -88,7 +88,16 @@ nonisolated enum HouseTwinExport {
         let roomURL = packageURL.appending(path: "room.json")
         guard FileManager.default.fileExists(atPath: roomURL.path) else { throw ExportError.noRoom }
         let filtered = try filteredRoomJSON(Data(contentsOf: roomURL), removing: temporaryRoomPlanIDs(objects))
-        let room = try JSONDecoder().decode(CapturedRoom.self, from: filtered.data)
+        var sidecar = sidecar
+        var json = filtered.data
+        // 맞붙은 하부장 윗면을 LiDAR 상판 높이로 맞춘다(바꾼 값은 정보 파일 adjustments에 남는다)
+        if let groups = sidecar?.joinedGroups, !groups.isEmpty {
+            let leveled = try HouseTwinSidecar.levelCounters(roomJSON: json, groups: groups)
+            json = leveled.data
+            let earlier = sidecar?.adjustments ?? []
+            sidecar?.adjustments = earlier + leveled.adjustments
+        }
+        let room = try JSONDecoder().decode(CapturedRoom.self, from: json)
         let dir = FileManager.default.temporaryDirectory.appending(path: "HouseTwin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: fileName)
