@@ -146,4 +146,36 @@ import simd
         let round = try HouseTwinSidecar.decoder.decode(HouseTwinSidecar.self, from: HouseTwinSidecar.encoder.encode(s))
         #expect(round == s)
     }
+
+    @Test func usdzNamesFollowCategoryOrder() throws {
+        let w0 = UUID(), w1 = UUID(), door = UUID(), s0 = UUID(), fridge = UUID(), s1 = UUID(), washer = UUID()
+        func item(_ id: UUID, _ cat: String? = nil) -> [String: Any] {
+            var o: [String: Any] = ["identifier": id.uuidString]
+            if let cat { o["category"] = [cat: [String: Any]()] }
+            return o
+        }
+        let json = try JSONSerialization.data(withJSONObject: [
+            "walls": [item(w0), item(w1)], "doors": [item(door)],
+            "objects": [item(s0, "storage"), item(fridge, "refrigerator"), item(s1, "storage"), item(washer, "washerDryer")],
+        ])
+        let names = try HouseTwinSidecar.usdzNames(roomJSON: json)
+        #expect(names == ["Wall0": w0, "Wall1": w1, "Door0": door, "Storage0": s0, "Refrigerator0": fridge,
+                          "Storage1": s1, "Washerdryer0": washer])
+    }
+
+    @Test func syncBoxesFollowsLeveledUSDZ() throws {
+        let objects = kitchen
+        let groups = HouseTwinSidecar.joinedGroups(objects: objects, floorHeight: floor)
+        let leveled = try HouseTwinSidecar.levelCounters(roomJSON: roomJSON(objects), groups: groups)
+        var s = HouseTwinSidecar.make(scan: .init(id: UUID(), createdAt: Date(timeIntervalSince1970: 0), appVersion: "1"),
+                                      objects: objects, walls: [], floorHeight: floor, levels: nil, alignment: nil,
+                                      hasPoints: true)
+        let before = try #require(s.cabinets.first { $0.id == "roomplan:\(wallRun.uuidString)" })
+        #expect(abs(before.box.y - 0.912) < 0.001)
+        try s.syncBoxes(roomJSON: leveled.data)
+        let after = try #require(s.cabinets.first { $0.id == "roomplan:\(wallRun.uuidString)" })
+        #expect(abs(after.box.y - 0.909) < 0.001)
+        #expect(abs(after.center.y + after.box.y / 2 - (floor + 0.909)) < 0.001)
+        #expect(after.scannedMM.h == 909)
+    }
 }

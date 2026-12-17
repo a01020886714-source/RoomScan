@@ -97,6 +97,9 @@ nonisolated enum HouseTwinExport {
             let earlier = sidecar?.adjustments ?? []
             sidecar?.adjustments = earlier + leveled.adjustments
         }
+        // 정보 파일 상자를 USDZ와 같게 맞추고, USDZ 메시 이름 → UUID 표를 넣는다(장마다 UUID가 USDZ에 없음)
+        try sidecar?.syncBoxes(roomJSON: json)
+        sidecar?.usdzNames = try HouseTwinSidecar.usdzNames(roomJSON: json)
         let room = try JSONDecoder().decode(CapturedRoom.self, from: json)
         let dir = FileManager.default.temporaryDirectory.appending(path: "HouseTwin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

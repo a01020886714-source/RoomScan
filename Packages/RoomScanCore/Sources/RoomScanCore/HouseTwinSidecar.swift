@@ -256,6 +256,10 @@ nonisolated public struct HouseTwinSidecar: Codable, Sendable, Equatable {
     public var joinedGroups: [JoinedGroup]?
     /// 내보낼 때 RoomPlan.usdz 상자를 room.json과 다르게 바꾼 것. 값마다 근거(`source`)를 남긴다. 옛 파일에는 없다
     public var adjustments: [Adjustment]?
+    /// RoomPlan.usdz 안 이름 → RoomPlan UUID(예: "Storage3" → UUID). `.mesh` 내보내기는 같은 종류 물체를
+    /// `Storage_grp` 하나로 묶고 그 그룹에만 첫 물체의 `customData.UUID`를 붙여, 장마다 UUID를 읽을 수 없다.
+    /// 하우스트윈은 메시 이름으로 이 표에서 UUID를 찾는다. 벽·문·창·개구부도 넣는다. 옛 파일에는 없다
+    public var usdzNames: [String: UUID]?
 
     public struct JoinedGroup: Codable, Sendable, Equatable {
         public enum Band: String, Codable, Sendable {
@@ -645,5 +649,55 @@ nonisolated extension HouseTwinSidecar {
         guard !adjustments.isEmpty else { return (data, []) }
         root["objects"] = objects
         return (try JSONSerialization.data(withJSONObject: root), adjustments)
+    }
+
+    /// RoomPlan.usdz(`.mesh`) 안 메시 이름과 UUID. RoomPlan은 종류마다 room.json 순서대로 0부터 번호를 붙인다
+    /// (물체 `Storage0`…, 벽 `Wall0`…, 문 `Door0`…). 실제 내보내기 두 개(물체 28개, 벽 17개, 문 4개, 창 1개)로 확인했다.
+    /// 반드시 USDZ를 만든 그 room.json(임시 물체를 빼고 높이를 맞춘 것)으로 부른다.
+    public static func usdzNames(roomJSON data: Data) throws -> [String: UUID] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var names: [String: UUID] = [:]
+        func add(_ items: [[String: Any]], prefix: (([String: Any]) -> String?)) {
+            var count: [String: Int] = [:]
+            for o in items {
+                guard let p = prefix(o), let s = o["identifier"] as? String, let id = UUID(uuidString: s) else { continue }
+                names["\(p)\(count[p, default: 0])"] = id
+                count[p, default: 0] += 1
+            }
+        }
+        for (key, name) in [("walls", "Wall"), ("doors", "Door"), ("windows", "Window"), ("openings", "Opening")] {
+            add(root[key] as? [[String: Any]] ?? []) { _ in name }
+        }
+        add(root["objects"] as? [[String: Any]] ?? []) { o in
+            guard let c = (o["category"] as? [String: Any])?.keys.first, let first = c.first else { return nil }
+            // RoomPlan은 첫 글자만 대문자로 쓴다(washerDryer → Washerdryer0, 실제 내보내기로 확인)
+            return first.uppercased() + c.dropFirst().lowercased()
+        }
+        return names
+    }
+
+    /// 정보 파일의 RoomPlan 상자(`box`, `center`)를 USDZ를 만든 room.json 값으로 맞춘다(상판 높이를 바꾼 장 등).
+    /// LiDAR로 잰 값(`front`, `slot`, `bay`)은 그대로 둔다.
+    public mutating func syncBoxes(roomJSON data: Data) throws {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        var boxes: [UUID: (center: SIMD3<Float>, size: SIMD3<Float>)] = [:]
+        for o in root["objects"] as? [[String: Any]] ?? [] {
+            func num(_ v: Any?) -> [Float] { (v as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.floatValue } }
+            let t = num(o["transform"]), d = num(o["dimensions"])
+            guard let s = o["identifier"] as? String, let id = UUID(uuidString: s), t.count == 16, d.count == 3 else { continue }
+            boxes[id] = (SIMD3(t[12], t[13], t[14]), SIMD3(d[0], d[1], d[2]))
+        }
+        for i in appliances.indices {
+            guard let b = boxes[appliances[i].roomPlanID] else { continue }
+            appliances[i].center = b.center
+            appliances[i].box = b.size
+        }
+        for i in cabinets.indices {
+            guard cabinets[i].id.hasPrefix("roomplan:"),
+                  let id = UUID(uuidString: String(cabinets[i].id.dropFirst("roomplan:".count))), let b = boxes[id] else { continue }
+            cabinets[i].center = b.center
+            cabinets[i].box = b.size
+            if cabinets[i].scannedMM.h != nil { cabinets[i].scannedMM.h = Int((b.size.y * 1000).rounded()) }
+        }
     }
 }
