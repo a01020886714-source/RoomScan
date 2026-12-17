@@ -183,8 +183,8 @@ Room Scan이 원본이고, 하우스트윈 앱에는 `scripts/sync-to-housetwin.
 - 복사하는 것: RoomScanCore 소스, `Capture/`, `Views/ScanView.swift`, `App/DeviceSupport.swift`
 - 복사하지 않는 것: Room Scan 첫 화면·결과 화면, 물체 인식 모델(사용 허가 확인 전, 없으면 물체 인식만 꺼짐)
 - 스캔 화면은 끝나면 `onFinished(스캔 번호)`, 취소하면 `onCancel()`을 부른다. 화면 이동은 부르는 앱이 정한다.
-- 스캔을 마치면 `HouseTwinExport.make(scanID:store:)`로 하우스트윈용 `RoomPlan.usdz`(임시 물체 뺌)와 정보 파일을 만든다.
-  하우스트윈 앱은 USDZ를 기존 "3D로 만들기" 업로드로 서버에 올린다. 스캔 원본(점·사진 없는 깊이 데이터)은 기기 안에만 남는다.
+- 스캔을 마치면 `HouseTwinExport.make(scanID:store:)`로 하우스트윈용 `RoomPlan.usdz` 한 파일을 만든다. 스캔 확인에서 ‘스캔 파일에 넣기’를 누르면 첫 화면의 스캔 파일 칸이 채워진다. 도면을 추가로 고른 뒤 ‘3D로 만들기’를 누르면 선택한 파일을 올린다. 스캔 원본은 기기에 남는다.
+- 정보 파일과 같은 JSON은 USDZ 안의 `metadata/RoomScan-housetwin.usda` 레이어에 보관한다. 서버에서 해당 ZIP 항목의 `customLayerData.jsonBase64`를 Base64로 풀고 UTF-8 JSON으로 읽으면 된다. 이 레이어는 첫 번째 3D 레이어에서 참조하지 않는다. 메타데이터가 없는 예전 USDZ도 기존 방식으로 읽을 수 있다.
 
 ```bash
 scripts/sync-to-housetwin.sh            # 기본 경로: ~/Desktop/하우스트윈 모바일 앱/HouseTwin-mobile

@@ -550,7 +550,7 @@ private struct ScanInfoSheet: View {
                     Section {
                         if let out = houseTwin {
                             ShareLink(items: out.urls) {
-                                Label(out.urls.count > 1 ? "RoomPlan.usdz + 정보 파일 공유" : "RoomPlan.usdz 공유",
+                                Label("RoomPlan.usdz 공유",
                                       systemImage: "square.and.arrow.up")
                             }
                             Text("물체 \(out.kept)개 포함 · 임시 물체 \(out.removed)개 제외").font(.footnote)
@@ -570,7 +570,7 @@ private struct ScanInfoSheet: View {
                     } header: {
                         Text("하우스트윈")
                     } footer: {
-                        Text("UGScan과 같은 RoomPlan USDZ 형식입니다. 임시 물체로 고른 RoomPlan 물체는 빼되 기존 가전은 남기고, 원본 파일은 그대로 둡니다. LiDAR 덩어리는 이 파일에 들어가지 않습니다. 정보 파일(RoomScan-housetwin.json)에는 가전 앞면 실측, 벽을 본 구간, 모르는 값이 들어갑니다.")
+                        Text("UGScan과 같은 RoomPlan USDZ 형식입니다. 임시 물체로 고른 RoomPlan 물체는 빼되 기존 가전은 남기고, 원본 파일은 그대로 둡니다. 가전 앞면 실측, 벽을 본 구간, 확인할 값을 같은 USDZ의 메타데이터에 담습니다.")
                     }
                 }
                 Section("로컬 패키지") {

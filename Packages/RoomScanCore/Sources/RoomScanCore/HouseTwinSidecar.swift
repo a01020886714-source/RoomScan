@@ -701,3 +701,98 @@ nonisolated extension HouseTwinSidecar {
         }
     }
 }
+
+/// Adds an unreferenced USDA metadata layer without moving the existing USDZ members.
+nonisolated enum HouseTwinUSDZ {
+    static let layerPath = "metadata/RoomScan-housetwin.usda"
+
+    enum ArchiveError: LocalizedError {
+        case unsupportedZIP
+
+        var errorDescription: String? { "스캔 정보를 넣을 수 없는 USDZ 형식입니다." }
+    }
+
+    static func embedding(_ json: Data, in archive: Data) throws -> Data {
+        let name = Data(layerPath.utf8)
+        let layer = Data("""
+        #usda 1.0
+        (
+            customLayerData = {
+                string jsonBase64 = "\(json.base64EncodedString())"
+            }
+        )
+
+        """.utf8)
+        guard archive.count >= 22, archive.count < Int(UInt32.max),
+              let size = UInt32(exactly: layer.count) else { throw ArchiveError.unsupportedZIP }
+        func read(_ index: Int, _ length: Int) -> Int {
+            (0..<length).reduce(0) { $0 | Int(archive[index + $1]) << (8 * $1) }
+        }
+        let oldest = max(0, archive.count - 22 - Int(UInt16.max))
+        guard let end = stride(from: archive.count - 22, through: oldest, by: -1).first(where: {
+            read($0, 4) == 0x06054b50 && $0 + 22 + read($0 + 20, 2) == archive.count
+        }) else { throw ArchiveError.unsupportedZIP }
+        let count = read(end + 10, 2)
+        let directory = read(end + 16, 4)
+        guard read(end + 4, 4) == 0, read(end + 8, 2) == count,
+              count > 0, count < Int(UInt16.max) - 1, directory < end,
+              directory + read(end + 12, 4) == end,
+              read(0, 4) == 0x04034b50 else { throw ArchiveError.unsupportedZIP }
+        var cursor = directory
+        for _ in 0..<count {
+            guard cursor + 46 <= end, read(cursor, 4) == 0x02014b50 else { throw ArchiveError.unsupportedZIP }
+            let nameStart = cursor + 46
+            let nameEnd = nameStart + read(cursor + 28, 2)
+            cursor = nameEnd + read(cursor + 30, 2) + read(cursor + 32, 2)
+            guard cursor <= end, !archive[nameStart..<nameEnd].elementsEqual(name) else {
+                throw ArchiveError.unsupportedZIP
+            }
+        }
+        guard cursor == end else { throw ArchiveError.unsupportedZIP }
+
+        var result = Data(archive.prefix(directory))
+        func u16(_ value: Int) {
+            var number = UInt16(value).littleEndian
+            withUnsafeBytes(of: &number) { result.append(contentsOf: $0) }
+        }
+        func u32(_ value: UInt32) {
+            var number = value.littleEndian
+            withUnsafeBytes(of: &number) { result.append(contentsOf: $0) }
+        }
+        let crc = checksum(layer)
+        func memberFields() {
+            u16(20); u16(0); u16(0); u16(0); u16(33)
+            u32(crc); u32(size); u32(size); u16(name.count)
+        }
+        // A ZIP extra field has a four-byte header. USDZ member data begins on a 64-byte boundary.
+        let padding = (64 - (directory + 30 + name.count + 4) % 64) % 64
+        u32(0x04034b50)
+        memberFields()
+        u16(4 + padding)
+        result.append(name)
+        u16(0x1986); u16(padding)
+        result.append(Data(repeating: 0, count: padding))
+        result.append(layer)
+        guard let newDirectory = UInt32(exactly: result.count) else { throw ArchiveError.unsupportedZIP }
+        result.append(archive[directory..<end])
+        u32(0x02014b50); u16(20)
+        memberFields()
+        u16(0); u16(0); u16(0); u16(0); u32(0); u32(UInt32(directory))
+        result.append(name)
+        let directorySize = UInt32(result.count - Int(newDirectory))
+        u32(0x06054b50); u16(0); u16(0); u16(count + 1); u16(count + 1)
+        u32(directorySize); u32(newDirectory); u16(0)
+        return result
+    }
+
+    private static func checksum(_ data: Data) -> UInt32 {
+        let table = (0..<256).map { value in
+            (0..<8).reduce(UInt32(value)) { crc, _ in
+                (crc >> 1) ^ (crc & 1 == 0 ? 0 : 0xedb88320)
+            }
+        }
+        return ~data.reduce(UInt32.max) { crc, byte in
+            (crc >> 8) ^ table[Int((crc ^ UInt32(byte)) & 0xff)]
+        }
+    }
+}

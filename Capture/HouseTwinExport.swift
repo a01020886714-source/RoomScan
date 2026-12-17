@@ -14,9 +14,7 @@ import RoomPlan
 nonisolated enum HouseTwinExport {
     struct Output: Sendable {
         var url: URL
-        /// 정보 파일(RoomScan-housetwin.json). 만들 정보가 없으면 nil
-        var sidecarURL: URL?
-        var urls: [URL] { [url] + (sidecarURL.map { [$0] } ?? []) }
+        var urls: [URL] { [url] }
         var removed: Int
         var kept: Int
         /// 임시로 골랐지만 기존 가전이라 남긴 물체 수
@@ -105,13 +103,16 @@ nonisolated enum HouseTwinExport {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: fileName)
         try room.export(to: url, exportOptions: .mesh)
-        var sidecarURL: URL?
-        if let sidecar {
-            let s = dir.appending(path: HouseTwinSidecar.fileName)
-            try HouseTwinSidecar.encoder.encode(sidecar).write(to: s, options: .atomic)
-            sidecarURL = s
+        do {
+            if let sidecar {
+                let package = try HouseTwinUSDZ.embedding(HouseTwinSidecar.encoder.encode(sidecar), in: Data(contentsOf: url))
+                try package.write(to: url, options: .atomic)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
         }
-        return Output(url: url, sidecarURL: sidecarURL, removed: filtered.removed, kept: filtered.kept,
+        return Output(url: url, removed: filtered.removed, kept: filtered.kept,
                       keptAppliances: keptApplianceCount(objects))
     }
 }
